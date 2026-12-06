@@ -20,29 +20,74 @@ export function youtubeParams(opts, now=new Date()) {
   if(mode!=='search'||![1,3,7,30].includes(Number(days))||!['short','any'].includes(duration)||!['viewCount','date','relevance'].includes(order)) throw Error('검색 조건을 확인하세요.');
   return {endpoint:'search',params:{...common,part:'snippet',type:'video',order,videoDuration:duration,publishedAfter:new Date(now.getTime()-Number(days)*86400000).toISOString(),...(String(term||'').trim()?{q:String(term).trim()}:{} )}};
 }
-async function ytRequest(endpoint,params,apiKey,fetcher,signal){
+async function ytRequest(endpoint,params,accessToken,fetcher,signal){
   const u=new URL(endpoint,YT_BASE);u.search=new URLSearchParams(params).toString();
   let response;
-  try{response=await fetcher(u.href,{headers:{'X-Goog-Api-Key':apiKey},cache:'no-store',credentials:'omit',signal});}catch{throw Error('YouTube API 연결 실패 또는 취소. 네트워크 및 키 설정을 확인하세요.');}
+  try{response=await fetcher(u.href,{headers:{Authorization:'Bearer '+accessToken},cache:'no-store',credentials:'omit',signal});}catch{throw Error('YouTube API 연결 실패 또는 취소. 네트워크 및 연결 설정을 확인하세요.');}
   if(!response.ok){
     let reason='';try{reason=(await response.json()).error?.errors?.[0]?.reason||'';}catch{}
-    const msg=['quotaExceeded','dailyLimitExceeded','rateLimitExceeded','userRateLimitExceeded'].includes(reason)?'API 할당량 또는 호출 제한에 도달했습니다.':response.status===400||response.status===401||response.status===403?'API 키, YouTube Data API 활성화, 웹사이트 제한 또는 권한을 확인하세요.':'YouTube API 요청 실패.';
+    const msg=['quotaExceeded','dailyLimitExceeded','rateLimitExceeded','userRateLimitExceeded'].includes(reason)?'API 할당량 또는 호출 제한에 도달했습니다.':response.status===400||response.status===401||response.status===403?'YouTube 연결, API 활성화, OAuth 권한을 확인하세요.':'YouTube API 요청 실패.';
     throw Error(msg+' (HTTP '+response.status+')');
   }
   let json;try{json=await response.json();}catch{throw Error('YouTube API 응답을 읽을 수 없습니다.');}
   if(!Array.isArray(json.items))throw Error('YouTube API 응답 형식 오류.');
   return json.items;
 }
-export async function discoverYouTube(opts,{apiKey,fetcher=globalThis.fetch,now=new Date(),signal}={}){
-  if(typeof apiKey!=='string'||!apiKey.trim())throw Error('JKAI022 전용 API 키를 입력하세요.');
+export async function discoverYouTube(opts,{accessToken,fetcher=globalThis.fetch,now=new Date(),signal}={}){
+  if(typeof accessToken!=='string'||!accessToken.trim())throw Error('YouTube를 연결하세요.');
   const {endpoint,params}=youtubeParams(opts,now);
-  const items=await ytRequest(endpoint,params,apiKey.trim(),fetcher,signal);
+  const items=await ytRequest(endpoint,params,accessToken.trim(),fetcher,signal);
   let videos=items;
   if(endpoint==='search'){
     const ids=[...new Set(items.map(x=>x.id?.videoId).filter(x=>typeof x==='string'&&/^[A-Za-z0-9_-]{11}$/.test(x)))];
     if(!ids.length)return [];
-    const details=await ytRequest('videos',{part:'snippet,statistics,contentDetails',id:ids.join(',')},apiKey.trim(),fetcher,signal);
+    const details=await ytRequest('videos',{part:'snippet,statistics,contentDetails',id:ids.join(',')},accessToken.trim(),fetcher,signal);
     const byId=new Map(details.map(x=>[x.id,x]));videos=ids.map(id=>byId.get(id)).filter(Boolean);
   }
   return videos.filter(v=>typeof v.id==='string'&&/^[A-Za-z0-9_-]{11}$/.test(v.id)).map(v=>({id:v.id,url:'https://www.youtube.com/watch?v='+v.id,title:v.snippet?.title??null,channel:v.snippet?.channelTitle??null,publishedAt:v.snippet?.publishedAt??null,tags:Array.isArray(v.snippet?.tags)?v.snippet.tags.filter(t=>typeof t==='string'):[],duration:v.contentDetails?.duration??null,views:v.statistics?.viewCount??null,likes:v.statistics?.likeCount??null,comments:v.statistics?.commentCount??null}));
+}
+
+export const scopes={drive:'https://www.googleapis.com/auth/drive',youtube:'https://www.googleapis.com/auth/youtube.readonly'};
+export function oauthClientId(value){const id=String(value||'').trim();if(!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(id))throw Error('Google OAuth Client ID를 확인하세요.');return id;}
+export function oauthSession(response,scope,now=Date.now()){
+ if(response?.error||typeof response?.access_token!=='string'||!response.access_token||!String(response.scope||'').split(/\s+/).includes(scope)||!Number.isFinite(Number(response.expires_in))||Number(response.expires_in)<=30)throw Error('Google 인증 또는 필수 권한을 확인하세요.');
+ return {token:response.access_token,expires:now+(Number(response.expires_in)-30)*1000};
+}
+export function folderId(value){const s=String(value||'').trim();let id=s;if(s.startsWith('https://')){const u=new URL(s);if(u.hostname!=='drive.google.com'||u.protocol!=='https:'||u.username||u.password)throw Error('Google Drive 폴더 링크가 필요합니다.');id=u.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)\/?$/)?.[1]||'';}if(!/^[\w-]{10,150}$/.test(id))throw Error('JKAI022 폴더 ID를 확인하세요.');return id;}
+const DRIVE='https://www.googleapis.com/drive/v3/files';
+async function driveReq(url,token,fetcher,opts={}){
+ if(!token)throw Error('Google Drive 연결 필요');
+ let r;try{r=await fetcher(url,{...opts,headers:{...opts.headers,Authorization:'Bearer '+token},credentials:'omit',cache:'no-store'});}catch{throw Error('Drive 연결 실패');}
+ if(!r.ok)throw Error('Drive HTTP '+r.status+' · 권한 또는 연결을 확인하세요.');
+ return r;
+}
+const driveJson=async (url,token,fetcher,opts)=>(await driveReq(url,token,fetcher,opts)).json();
+const driveUrl=(id,params)=>DRIVE+(id?'/'+encodeURIComponent(id):'')+'?'+new URLSearchParams(params);
+export async function snapshotFolder(root,token,fetcher=globalThis.fetch){
+ const id=folderId(root), m=await driveJson(driveUrl(id,{fields:'id,name,mimeType,trashed'}),token,fetcher);
+ if(m.id!==id||m.name!=='JKAI022'||m.trashed||m.mimeType!=='application/vnd.google-apps.folder')throw Error('JKAI022 루트 폴더가 아닙니다.');
+ const q="'"+id+"' in parents and trashed = false and name = 'snapshots' and mimeType = 'application/vnd.google-apps.folder'";
+ const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,files(id,name,parents)',pageSize:'100'}),token,fetcher);
+ if(l.nextPageToken||l.files?.length!==1||!l.files[0].parents?.includes(id))throw Error('snapshots 폴더가 없거나 중복됩니다.');
+ return folderId(l.files[0].id);
+}
+export function snapshotPayload(rows,createdAt=new Date().toISOString()){
+ return {schema:'jkai022.manual-observations.v1',createdAt,observations:merge([],rows)};
+}
+export function parseSnapshot(raw){const x=typeof raw==='string'?JSON.parse(raw):raw;if(x?.schema!=='jkai022.manual-observations.v1'||!Array.isArray(x.observations))throw Error('수동 관측 스냅샷 형식 오류');return merge([],x.observations);}
+export async function saveSnapshot(root,rows,token,fetcher=globalThis.fetch,uuid=()=>crypto.randomUUID()){
+ const payload=JSON.stringify(snapshotPayload(rows)), parent=await snapshotFolder(root,token,fetcher), name='manual_'+new Date().toISOString().replace(/[:.]/g,'-')+'_'+uuid()+'.json', boundary='jkai_'+uuid();
+ const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name,parents:[parent],mimeType:'application/json'})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+payload+'\r\n--'+boundary+'--\r\n';
+ const file=await driveJson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,mimeType',token,fetcher,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
+ if(!file.id||file.name!==name||!file.parents?.includes(parent)||file.mimeType!=='application/json')throw Error('Drive 저장 메타데이터 불일치. 파일을 확인하세요.');
+ const check=await (await driveReq(driveUrl(file.id,{alt:'media'}),token,fetcher)).text();
+ if(check!==payload)throw Error('Drive 저장 내용 검증 실패. 파일을 확인하세요.');
+ return {id:file.id,name,count:rows.length};
+}
+export async function loadSnapshot(root,token,fetcher=globalThis.fetch){
+ const parent=await snapshotFolder(root,token,fetcher), q="'"+parent+"' in parents and trashed = false and mimeType = 'application/json' and name contains 'manual_'";
+ const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,files(id,name,parents,mimeType,createdTime)',orderBy:'createdTime desc',pageSize:'100'}),token,fetcher);
+ const f=l.files?.find(x=>/^manual_[\w-]+\.json$/.test(x.name)&&x.parents?.includes(parent)&&x.mimeType==='application/json');
+ if(!f)throw Error('저장된 수동 스냅샷이 없습니다.');
+ return {name:f.name,rows:parseSnapshot(await (await driveReq(driveUrl(f.id,{alt:'media'}),token,fetcher)).text())};
 }
