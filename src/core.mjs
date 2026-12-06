@@ -103,3 +103,22 @@ export async function resolveDriveRoot(value,token,fetcher=globalThis.fetch){
  if(l.nextPageToken||l.files?.length!==1||l.files[0].name!=='JKAI022'||l.files[0].mimeType!=='application/vnd.google-apps.folder')throw Error('My Drive의 JKAI022 폴더를 하나로 확인할 수 없습니다. 폴더 링크를 입력하고 다시 연결하세요.');
  return folderId(l.files[0].id);
 }
+
+export function trendsLinks(region,term=''){
+ if(!allowedRegions.includes(region))throw Error('지원되지 않는 지역');
+ const explore=new URL('https://trends.google.com/trends/explore');
+ explore.search=new URLSearchParams({geo:region,gprop:'youtube',date:'now 7-d',...(term?{q:term}:{})}).toString();
+ return {source:'https://trends.google.com/trending?geo='+region,explore:explore.href,rss:'https://trends.google.com/trending/rss?geo='+region};
+}
+export function trendRegion(snapshot,region){
+ if(!allowedRegions.includes(region)||snapshot?.schema!=='jkai022.google-trends-rss.v1'||!Number.isFinite(Date.parse(snapshot.generatedAt)))throw Error('트렌드 데이터 형식 오류');
+ const r=snapshot.regions?.[region];
+ if(!r||r.source!==trendsLinks(region).rss||!['ok','error'].includes(r.status)||!Number.isFinite(Date.parse(r.fetchedAt))||!Array.isArray(r.items))throw Error('지역별 수집 결과 형식 오류');
+ if(r.status==='error')return {...r,items:[]};
+ if(r.items.length>100)throw Error('트렌드 데이터 범위 초과');
+ const items=r.items.map(x=>{
+ if(typeof x.term!=='string'||!x.term.trim()||x.term.length>300||!(x.traffic===null||typeof x.traffic==='string'&&x.traffic.length<=80)||!(x.publishedAt===null||Number.isFinite(Date.parse(x.publishedAt))))throw Error('트렌드 항목 형식 오류');
+ return {term:x.term,traffic:x.traffic,publishedAt:x.publishedAt};
+ });
+ return {...r,items};
+}

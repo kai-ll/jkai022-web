@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,oauthClientId,oauthSession,scopes,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage} from './core.mjs?v=0.3.2';
+import {merge,latest,discoverYouTube,oauthClientId,oauthSession,scopes,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion} from './core.mjs?v=0.4.0';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -94,3 +94,37 @@ async function driveAction(kind){
  finally{driveBusy=false;updateAuth();}
 }
 $('drive-save').onclick=()=>driveAction('save');$('drive-load').onclick=()=>driveAction('load');updateAuth();loadGis();
+
+let trendSnapshot=null,trendLoadId=0;
+const trendStatus=t=>{$('trend-status').textContent=t;};
+function setTrendLinks(){const links=trendsLinks($('trend-region').value);$('trends-source').href=links.source;$('trend-explore').href=links.explore;}
+function renderTrends(){
+ setTrendLinks();$('trend-rows').replaceChildren();$('trend-empty').hidden=true;
+ if(!trendSnapshot)return;
+ const region=$('trend-region').value;try{
+ const r=trendRegion(trendSnapshot,region);
+ if(r.status==='error'){trendStatus('Google Trends 수집 실패 · '+region+' · '+new Date(r.fetchedAt).toLocaleString()+' · 원본 링크 이용');return;}
+ const age=Date.now()-Date.parse(r.fetchedAt),filter=$('trend-filter').value.trim().toLowerCase();
+ const items=r.items.filter(x=>x.term.toLowerCase().includes(filter));
+ trendStatus('Google Trends RSS · '+region+' · '+items.length+'/'+r.items.length+'개 · 수집 '+new Date(r.fetchedAt).toLocaleString()+(age>6*3600000?' · 6시간 이상 경과 (오래된 데이터)':''));
+ $('trend-empty').hidden=!!items.length;
+ for(const x of items){
+  const tr=document.createElement('tr');
+  for(const value of [x.term,x.traffic??'—',x.publishedAt?new Date(x.publishedAt).toLocaleString():'—']){const td=document.createElement('td');td.textContent=value;tr.append(td);}
+  const actions=document.createElement('td');actions.className='trend-actions';
+  const button=document.createElement('button');button.type='button';button.textContent='YouTube 검색 설정';button.onclick=()=>{
+   const f=$('yt-form').elements;f.mode.value='search';f.term.value=x.term;f.region.value=region;modeChange();$('youtube').scrollIntoView({behavior:'smooth'});f.term.focus();
+   ytStatus(validSession('youtube')?'검색 조건 설정 완료 · 영상 수집을 누르세요.':'검색 조건 설정 완료 · 위에서 YouTube를 연결하세요.');
+  };
+  const link=document.createElement('a');link.textContent='검색 관심도 ↗';link.href=trendsLinks(region,x.term).explore;link.target='_blank';link.rel='noopener';
+  actions.append(button,link);tr.append(actions);$('trend-rows').append(tr);
+ }
+ }catch{trendStatus('지역별 데이터 형식 오류 · Google Trends 원본 링크 이용');}
+}
+async function loadTrends(){
+ const id=++trendLoadId;$('trend-refresh').disabled=true;trendStatus('최신 배포 수집 결과 읽는 중…');
+ try{const response=await fetch('./trends.json',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(15000)});if(!response.ok)throw Error('HTTP '+response.status);const snapshot=await response.json();trendRegion(snapshot,$('trend-region').value);if(id!==trendLoadId)return;trendSnapshot=snapshot;renderTrends();}
+ catch{if(id===trendLoadId){trendSnapshot=null;$('trend-rows').replaceChildren();$('trend-empty').hidden=true;trendStatus('트렌드 수집 파일을 불러올 수 없습니다. Google Trends 원본 링크를 이용하세요.');}}
+ finally{if(id===trendLoadId)$('trend-refresh').disabled=false;}
+}
+$('trend-region').onchange=renderTrends;$('trend-filter').oninput=renderTrends;$('trend-refresh').onclick=loadTrends;setTrendLinks();loadTrends();
