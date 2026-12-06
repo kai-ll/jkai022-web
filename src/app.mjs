@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot} from './core.mjs?v=0.4.4';
+import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot} from './core.mjs?v=0.4.5';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -151,7 +151,7 @@ async function loadTrends(kind='collect'){
  try{const name=await saveTrendSnapshot(root,region,snapshot,token);if(epoch===generations.drive&&id===trendLoadId)trendStatus($('trend-status').textContent+' · Drive 저장 및 검증 완료: '+name);}
  catch(e){if(epoch===generations.drive&&id===trendLoadId)trendStatus($('trend-status').textContent+' · Drive 저장 실패: '+e.message);}
  }else{snapshot=await loadTrendSnapshot(root,region,token);if(epoch===generations.drive&&id===trendLoadId){trendSnapshot=snapshot;renderTrends();}}
- }catch(e){if(epoch===generations.drive&&id===trendLoadId){if(kind==='collect')$('relay-status').textContent='Relay: 수집 실패 · 설정 및 연결 확인 필요';trendStatus('트렌드 조회 실패 · '+e.message);}}
+ }catch(e){if(epoch===generations.drive&&id===trendLoadId){if(kind==='collect')$('relay-status').textContent=e.relayStatus===502?'Relay: 외부 데이터 수집 실패':e.relayStatus===401?'Relay: 인증 실패':'Relay: 수집 실패';trendStatus('트렌드 조회 실패 · '+e.message);}}
  finally{if(id===trendLoadId)$('trend-refresh').disabled=$('trend-load').disabled=$('trend-region').disabled=false;}
 }
 $('trend-region').onchange=renderTrends;$('trend-filter').oninput=renderTrends;$('trend-refresh').onclick=()=>loadTrends('collect');$('trend-load').onclick=()=>loadTrends('load');setTrendLinks();

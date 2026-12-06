@@ -184,7 +184,18 @@ export async function collectRelayTrends(region,key,fetcher=globalThis.fetch,par
  const source=trendsLinks(region).rss;
  validateRelayConfig({version:1,url:SHARED_RELAY,key});
  const res=await fetcher(SHARED_RELAY,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({action:'trends_search',region}),credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
- if(!res.ok)throw Error('Relay HTTP '+res.status+(res.status===401?' · Relay 키 확인':''));
+ if(!res.ok){
+ const status=Number(res.status);
+ let detail='';
+ // Only known, non-secret relay error messages may be displayed.
+ try{
+ const raw=(await res.text()).trim();
+ if(/^Google Trends HTTP [1-5][0-9]{2}$/.test(raw))detail=raw;
+ else if(['Google Trends RSS too large','Google Trends RSS unavailable','Invalid Google Trends RSS','Google Trends request failed','Media relay failed','Invalid trends region','Unauthorized','Origin denied'].includes(raw))detail=raw;
+ }catch{}
+ const e=Error('Relay HTTP '+status+(detail?' · '+detail:status===401?' · Relay 키 확인':' · 상세 응답 확인 불가'));
+ e.relayStatus=status;e.relayDetail=detail;throw e;
+ }
  const d=await res.json();
  if(d.region!==region||d.source!==source||!Number.isFinite(Date.parse(d.fetchedAt)))throw Error('Relay 응답 형식 오류');
  const snapshot={schema:'jkai022.google-trends-rss.v1',generatedAt:d.fetchedAt,regions:{[region]:{source,fetchedAt:d.fetchedAt,status:'ok',items:parse(d.xml)}}};
