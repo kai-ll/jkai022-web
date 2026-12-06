@@ -155,7 +155,7 @@ async function relayConfigFile(cfg,token,fetcher){
 }
 export async function readSharedRelay(root,token,fetcher=globalThis.fetch){
  const cfg=await relayConfigFolder(root,token,fetcher),file=await relayConfigFile(cfg,token,fetcher);
- if(!file)throw Error('Relay 설정에서 기존 Access Key를 검증 및 저장하세요.');
+ if(!file)throw Error('JKAI022/config/relay.json 파일이 없습니다.');
  return validateRelayConfig(await driveJson(driveUrl(file,{alt:'media'}),token,fetcher));
 }
 export async function verifyRelayKey(key,fetcher=globalThis.fetch){
@@ -163,19 +163,9 @@ export async function verifyRelayKey(key,fetcher=globalThis.fetch){
  const r=await fetcher(SHARED_RELAY,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({action:'trends_search',region:'ZZ'}),credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});
  if(r.status!==400||await r.text()!=='Invalid trends region')throw Error('Relay 키를 검증할 수 없습니다. 기존 키 및 연결 상태를 확인하세요.');
 }
-export async function saveSharedRelay(root,key,token,fetcher=globalThis.fetch,uuid=()=>crypto.randomUUID()){
- key=validateRelayConfig({version:1,url:SHARED_RELAY,key});
- const cfg=await relayConfigFolder(root,token,fetcher),existing=await relayConfigFile(cfg,token,fetcher);
+export async function checkSharedRelay(root,token,fetcher=globalThis.fetch){
+ const key=await readSharedRelay(root,token,fetcher);
  await verifyRelayKey(key,fetcher);
- const payload=JSON.stringify({version:1,url:SHARED_RELAY,key});
- if(existing){
- const r=await driveReq('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(existing)+'?uploadType=media',token,fetcher,{method:'PATCH',headers:{'Content-Type':'application/json'},body:payload});await r.body?.cancel();
- }else{
- const boundary='jkai_'+uuid(),body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name:'relay.json',parents:[cfg],mimeType:'application/json'})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+payload+'\r\n--'+boundary+'--\r\n';
- const f=await driveJson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,mimeType',token,fetcher,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
- if(!f.id||f.name!=='relay.json'||!f.parents?.includes(cfg)||f.mimeType!=='application/json')throw Error('Relay 설정 저장 확인 실패');
- }
- if(await readSharedRelay(root,token,fetcher)!==key)throw Error('Relay 설정 재조회 검증 실패');
 }
 export function parseTrendXML(xml,parser=new DOMParser()){
  if(typeof xml!=='string'||xml.length>2000000||/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml))throw Error('잘못된 RSS');
