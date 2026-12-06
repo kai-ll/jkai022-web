@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,oauthClientId,oauthSession,scopes,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,saveSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot} from './core.mjs?v=0.4.2';
+import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,saveSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot} from './core.mjs?v=0.4.3';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -19,7 +19,7 @@ $('yt-clear').onclick=()=>{ytEpoch++;ytController?.abort();ytController=null;$('
 function showYT(videos){$('yt-rows').replaceChildren();for(const v of videos){const tr=document.createElement('tr');const title=document.createElement('td'),a=document.createElement('a');a.href=v.url;a.target='_blank';a.rel='noopener';a.textContent=v.title??v.id;title.append(a,document.createElement('br'),document.createTextNode(v.channel??'—'));tr.append(title);for(const value of [v.views,v.likes,v.comments,v.publishedAt,v.duration,v.tags.join(' · ')]){const td=document.createElement('td');td.textContent=value??'—';tr.append(td);}$('yt-rows').append(tr);}}
 $('yt-form').onsubmit=async e=>{e.preventDefault();if(!$('yt-consent').checked||!validSession('youtube'))return;const epoch=++ytEpoch;ytController?.abort();ytController=new AbortController();const form=$('yt-form').elements;const opts={mode:form.mode.value,region:form.region.value,days:form.days.value,duration:form.duration.value,order:form.order.value,limit:form.limit.value,term:form.term.value};$('yt-submit').disabled=true;$('yt-rows').replaceChildren();ytStatus('YouTube 조회 중…');try{const videos=await discoverYouTube(opts,{accessToken:sessions.youtube.token,signal:ytController.signal});if(epoch!==ytEpoch)return;showYT(videos);ytStatus('YouTube API · '+opts.region+' · '+(opts.mode==='popular'?'인기 차트':'최근 영상 검색')+' · '+videos.length+'개 · '+new Date().toLocaleString()+(videos.length?'':' · 결과 없음'));}catch(err){if(epoch===ytEpoch)ytStatus(err.message);}finally{if(epoch===ytEpoch){$('yt-submit').disabled=!validSession('youtube');ytController=null;}}};
 
-const sessions={drive:null,youtube:null}, generations={drive:0,youtube:0}, timers={drive:null,youtube:null};
+const sessions={drive:null,youtube:null}, generations={drive:0,youtube:0}, timers={google:null};
 let pendingAuth=null,authTimeout=null,driveBusy=false,connectedRoot='',gisState='loading';
 const authNotice=t=>{$('auth-error').textContent=t;};
 let configuredClientId='';try{configuredClientId=oauthClientId(document.querySelector('meta[name="google-oauth-client-id"]')?.content);}catch{}
@@ -29,7 +29,9 @@ function updateAuth(){
  $('auth-status').textContent='Drive: '+(validSession('drive')?'연결됨':'미연결')+' · YouTube: '+(validSession('youtube')?'연결됨':'미연결')+(!configuredClientId?' · 배포 OAuth 설정 누락':gisState==='loading'?' · Google 인증 모듈 로딩 중':gisState==='error'?' · Google 인증 모듈 로딩 실패':' · Google 인증 모듈 준비됨')+(pendingAuth?' · 인증 응답 대기 중':'')+(driveBusy?' · Drive 확인/작업 중':'');
  $('drive-save').disabled=$('drive-load').disabled=!validSession('drive')||!connectedRoot||driveBusy;
  $('yt-submit').disabled=!validSession('youtube')||!!ytController||!$('yt-consent').checked;
- $('drive-connect').disabled=$('yt-connect').disabled=!!pendingAuth||driveBusy||!configuredClientId||gisState==='loading';
+ $('google-connect').disabled=!!pendingAuth||driveBusy||!configuredClientId||gisState==='loading';
+ $('google-connect').textContent=validSession('drive')&&validSession('youtube')?'Reconnect Google':'Connect Google';
+ $('google-disconnect').disabled=!pendingAuth&&!driveBusy&&!validSession('drive')&&!validSession('youtube');
  $('auth-cancel').hidden=!pendingAuth;
  $('relay-key').disabled=$('relay-save').disabled=!validSession('drive')||!connectedRoot||driveBusy;
 }
@@ -37,39 +39,49 @@ function finishAuth(ticket){
  if(pendingAuth!==ticket)return false;
  clearTimeout(authTimeout);pendingAuth=null;updateAuth();return true;
 }
-function disconnect(k){
- if(pendingAuth?.k===k)finishAuth(pendingAuth);
- generations[k]++;clearTimeout(timers[k]);sessions[k]=null;
- if(k==='youtube'){ytEpoch++;ytController?.abort();ytController=null;$('yt-rows').replaceChildren();ytStatus('YouTube 연결 해제 · 결과 삭제');}
- else{connectedRoot='';$('relay-key').value='';$('relay-status').textContent='Google Drive 연결 필요';driveStatus('Drive 연결 해제');}
+function disconnect(){
+ if(pendingAuth)finishAuth(pendingAuth);
+ for(const k of ['drive','youtube']){generations[k]++;sessions[k]=null;}
+ clearTimeout(timers.google);timers.google=null;
+ ytEpoch++;ytController?.abort();ytController=null;$('yt-rows').replaceChildren();ytStatus('YouTube 연결 해제 · 결과 삭제');
+ connectedRoot='';$('relay-key').value='';$('relay-status').textContent='Google Drive 연결 필요';driveStatus('Drive 연결 해제');
+ trendSnapshot=null;trendLoadId++;$('trend-rows').replaceChildren();$('trend-empty').hidden=true;
+ $('trend-refresh').disabled=$('trend-load').disabled=$('trend-region').disabled=false;
+ trendStatus('Google Drive 연결 후 실시간 수집을 누르세요.');
  updateAuth();
 }
-function connect(k){
+function connect(){
  if(pendingAuth||driveBusy)return;
  authNotice('');
- const report=t=>{authNotice(t);(k==='drive'?driveStatus:ytStatus)(t);};
  let clientId,root;
  try{
   clientId=oauthClientId(configuredClientId);
-  if(k==='drive'){root=$('drive-root').value.trim();if(root)folderId(root);}
-  if(k==='youtube'&&!$('yt-consent').checked){$('yt-consent').focus();throw Error('Connect YouTube 위의 이용약관 동의 체크박스를 먼저 선택하세요.');}
+  root=$('drive-root').value.trim();if(root)folderId(root);
+  if(!$('yt-consent').checked){$('yt-consent').focus();throw Error('YouTube 이용약관 및 개인정보 처리 안내에 먼저 동의하세요.');}
   if(!globalThis.google?.accounts?.oauth2){loadGis();throw Error('Google 인증 모듈을 다시 로딩합니다. 준비됨 표시 후 Connect를 누르세요.');}
- }catch(e){report(e.message);return;}
- disconnect(k);const epoch=++generations[k],ticket={k,epoch};pendingAuth=ticket;authNotice('Google 계정 선택 및 권한 동의 창을 확인하세요.');updateAuth();
- const fail=e=>{if(!finishAuth(ticket)||epoch!==generations[k])return;disconnect(k);report(oauthErrorMessage(e?.type||e?.error));};
- authTimeout=setTimeout(()=>{if(pendingAuth===ticket){finishAuth(ticket);disconnect(k);report('Google 인증 응답 시간이 초과되었습니다. 팝업을 닫고 다시 연결하세요.');}},120000);
- try{google.accounts.oauth2.initTokenClient({client_id:clientId,scope:scopes[k],include_granted_scopes:false,error_callback:fail,callback:async response=>{
-  if(!finishAuth(ticket)||epoch!==generations[k])return;
-  if(response?.error){disconnect(k);report(oauthErrorMessage(response.error));return;}
+ }catch(e){authNotice(e.message);return;}
+ disconnect();const epoch=generations.drive,ticket={epoch};pendingAuth=ticket;authNotice('Google 계정을 선택하고 Drive 및 YouTube 권한에 동의하세요.');updateAuth();
+ const fail=e=>{if(!finishAuth(ticket)||epoch!==generations.drive)return;disconnect();authNotice(oauthErrorMessage(e?.type||e?.error));};
+ authTimeout=setTimeout(()=>{if(pendingAuth===ticket){finishAuth(ticket);disconnect();authNotice('Google 인증 응답 시간이 초과되었습니다. 팝업을 닫고 다시 연결하세요.');}},120000);
+ try{google.accounts.oauth2.initTokenClient({client_id:clientId,scope:googleScopes,include_granted_scopes:false,error_callback:fail,callback:async response=>{
+  if(!finishAuth(ticket)||epoch!==generations.drive)return;
+  if(response?.error){disconnect();authNotice(oauthErrorMessage(response.error));return;}
+  driveBusy=true;updateAuth();
   try{
-   const session=oauthSession(response,scopes[k]);
-   if(k==='drive'){driveBusy=true;report('Google 인증 성공 · JKAI022 폴더 확인 중…');updateAuth();root=await resolveDriveRoot(root,session.token);await snapshotFolder(root,session.token);if(epoch!==generations[k])return;connectedRoot=root;$('drive-root').value=root;}
-   if(epoch!==generations[k])return;
-   sessions[k]=session;timers[k]=setTimeout(()=>disconnect(k),Math.max(0,session.expires-Date.now()));
-   report(k==='drive'?'Google Drive 연결 완료 · JKAI022/snapshots 확인됨':'YouTube 읽기 전용 연결 완료');
-   if(k==='drive'){$('relay-status').textContent='설정 확인 중…';try{await readSharedRelay(root,session.token);if(epoch===generations.drive)$('relay-status').textContent='이 프로젝트의 Relay 설정 확인됨';}catch{if(epoch===generations.drive)$('relay-status').textContent='Relay 설정을 확인할 수 없습니다. 필요하면 기존 키를 검증 및 저장하세요.';}}
-  }catch(e){if(epoch===generations[k]){disconnect(k);report('Google 인증 후 확인 실패 · '+e.message);}}
-  finally{if(k==='drive')driveBusy=false;updateAuth();}
+   const session=oauthSession(response,googleScopes);
+   authNotice('Google 인증 성공 · JKAI022 폴더 확인 중…');
+   root=await resolveDriveRoot(root,session.token);await snapshotFolder(root,session.token);
+   if(epoch!==generations.drive)return;
+   if(session.expires<=Date.now())throw Error('Google 인증이 만료되었습니다. 다시 연결하세요.');
+   connectedRoot=root;$('drive-root').value=root;
+   sessions.drive=sessions.youtube=session;
+   timers.google=setTimeout(()=>{disconnect();authNotice('Google 인증 만료 · 다시 연결하세요.');},Math.max(0,session.expires-Date.now()));
+   authNotice('Google Drive 및 YouTube 읽기 전용 연결 완료');driveStatus('Google Drive 연결 완료 · JKAI022/snapshots 확인됨');ytStatus('YouTube 읽기 전용 연결 완료');
+   $('relay-status').textContent='설정 확인 중…';
+   try{await readSharedRelay(root,session.token);if(epoch===generations.drive)$('relay-status').textContent='이 프로젝트의 Relay 설정 확인됨';}
+   catch{if(epoch===generations.drive)$('relay-status').textContent='Relay 설정을 확인할 수 없습니다. 필요하면 기존 키를 검증 및 저장하세요.';}
+  }catch(e){if(epoch===generations.drive){disconnect();authNotice('Google 연결 실패 · '+e.message+' · Drive와 YouTube 권한을 모두 확인하세요.');}}
+  finally{driveBusy=false;updateAuth();}
  }}).requestAccessToken({prompt:'select_account'});}catch{fail({type:'popup_failed_to_open'});}
 }
 let gisAttempt=0;
@@ -81,11 +93,10 @@ function loadGis(){
  const finish=()=>{if(attempt!==gisAttempt)return;clearTimeout(timeout);gisState=globalThis.google?.accounts?.oauth2?'ready':'error';updateAuth();if(gisState==='error')authNotice('Google 인증 모듈을 불러올 수 없습니다. 네트워크/콘텐츠 차단 설정 확인 후 Connect로 재시도하세요.');};
  const timeout=setTimeout(finish,15000);script.onload=finish;script.onerror=finish;document.head.append(script);
 }
-$('drive-connect').onclick=()=>connect('drive');$('yt-connect').onclick=()=>connect('youtube');
-$('drive-disconnect').onclick=()=>disconnect('drive');$('yt-disconnect').onclick=()=>disconnect('youtube');
-$('drive-root').onchange=()=>disconnect('drive');
-$('yt-consent').onchange=()=>{if(!$('yt-consent').checked)disconnect('youtube');updateAuth();};
-$('auth-cancel').onclick=()=>{if(pendingAuth){const k=pendingAuth.k;disconnect(k);authNotice('연결 요청 초기화 완료. 이전 팝업을 닫고 다시 연결하세요.');}};
+$('google-connect').onclick=connect;$('google-disconnect').onclick=()=>{disconnect();authNotice('Google 연결 해제 완료');};
+$('drive-root').onchange=()=>{disconnect();authNotice('Drive 폴더 변경 · Google을 다시 연결하세요.');};
+$('yt-consent').onchange=()=>{if(!$('yt-consent').checked){disconnect();authNotice('동의 해제 · Google 연결 및 YouTube 결과 삭제');}updateAuth();};
+$('auth-cancel').onclick=()=>{if(pendingAuth){disconnect();authNotice('연결 요청 초기화 완료. 이전 팝업을 닫고 다시 연결하세요.');}};
 async function driveAction(kind){
  if(!validSession('drive')||!connectedRoot||driveBusy)return;
  const epoch=generations.drive,session=sessions.drive,root=connectedRoot;driveBusy=true;updateAuth();
@@ -95,7 +106,7 @@ async function driveAction(kind){
  }catch(e){if(epoch===generations.drive)driveStatus(e.message);}
  finally{driveBusy=false;updateAuth();}
 }
-$('drive-save').onclick=()=>driveAction('save');$('drive-load').onclick=()=>driveAction('load');updateAuth();loadGis();
+$('drive-save').onclick=()=>driveAction('save');$('drive-load').onclick=()=>driveAction('load');
 
 let trendSnapshot=null,trendLoadId=0;
 const trendStatus=t=>{$('trend-status').textContent=t;};
@@ -155,3 +166,5 @@ $('relay-save').onclick=async()=>{
  catch{if(epoch===generations.drive)$('relay-status').textContent='Relay 설정 저장 실패 · 키, 비공개 config 폴더 및 연결 권한을 확인하세요.';}
  finally{driveBusy=false;updateAuth();}
 };
+
+updateAuth();loadGis();

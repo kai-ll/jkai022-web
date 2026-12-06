@@ -48,9 +48,10 @@ export async function discoverYouTube(opts,{accessToken,fetcher=globalThis.fetch
 }
 
 export const scopes={drive:'https://www.googleapis.com/auth/drive',youtube:'https://www.googleapis.com/auth/youtube.readonly'};
+export const googleScopes=Object.values(scopes).join(' ');
 export function oauthClientId(value){const id=String(value||'').trim();if(!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(id))throw Error('Google OAuth Client ID를 확인하세요.');return id;}
 export function oauthSession(response,scope,now=Date.now()){
- if(response?.error||typeof response?.access_token!=='string'||!response.access_token||!String(response.scope||'').split(/\s+/).includes(scope)||!Number.isFinite(Number(response.expires_in))||Number(response.expires_in)<=30)throw Error('Google 인증 또는 필수 권한을 확인하세요.');
+ if(response?.error||typeof response?.access_token!=='string'||!response.access_token||!String(scope||'').trim().split(/\s+/).every(required=>required&&String(response.scope||'').split(/\s+/).includes(required))||!Number.isFinite(Number(response.expires_in))||Number(response.expires_in)<=30)throw Error('Google 인증 또는 필수 권한을 확인하세요.');
  return {token:response.access_token,expires:now+(Number(response.expires_in)-30)*1000};
 }
 export function folderId(value){const s=String(value||'').trim();let id=s;if(s.startsWith('https://')){const u=new URL(s);if(u.hostname!=='drive.google.com'||u.protocol!=='https:'||u.username||u.password)throw Error('Google Drive 폴더 링크가 필요합니다.');id=u.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)\/?$/)?.[1]||'';}if(!/^[\w-]{10,150}$/.test(id))throw Error('JKAI022 폴더 ID를 확인하세요.');return id;}
