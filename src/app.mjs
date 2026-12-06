@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews} from './core.mjs?v=0.6.1';
+import {merge,latest,discoverYouTube,discoverKoreaEntertainment,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews} from './core.mjs?v=0.6.2';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -11,13 +11,31 @@ $('export').onclick=()=>{const a=document.createElement('a');a.href=URL.createOb
 $('import').onchange=async e=>{try{const incoming=JSON.parse(await e.target.files[0].text());if(!Array.isArray(incoming))throw Error('JSON 배열 형식이 필요합니다.');save(merge(data,incoming));status('가져오기 완료');}catch(err){status(err.message);}finally{e.target.value='';}};render();
 
 $('manual-clear').onclick=()=>{if(confirm('브라우저에 저장된 수동 관측 전체를 삭제할까요?')){try{localStorage.removeItem(key);data=[];render();status('수동 기록 삭제 완료');}catch{status('수동 기록 삭제 실패');}}};
-let ytController=null, ytEpoch=0;
+let ytController=null, ytEpoch=0,ytGroups=[];
 const ytStatus=t=>{$('yt-status').textContent=t;};
+const batchStatus=t=>{$('yt-batch-status').textContent=t;};
+function updateYTControls(){const connected=!!validSession('youtube')&&$('yt-consent').checked;$('yt-submit').disabled=$('yt-batch').disabled=!connected||!!ytController;$('yt-stop').disabled=!ytController;$('yt-group').disabled=!ytGroups.length;}
+function clearYTGroups(){ytGroups=[];$('yt-group').replaceChildren(new Option('조회 그룹 선택',''));$('yt-group').disabled=true;batchStatus('검색 4회, 상세 조회 최대 4회. API 결과는 현재 페이지에서만 확인합니다.');}
+function showGroup(index){const g=ytGroups[index];if(!g)return;showYT(g.videos);ytStatus(g.status==='ok'?g.term+' · KR · 최근 3일 · '+g.videos.length+'개 · 조회수순 (검색량 아님)':g.term+' · '+g.error);}
+$('yt-group').onchange=()=>{if($('yt-group').value!=='')showGroup(Number($('yt-group').value));};
+$('yt-stop').onclick=()=>ytController?.abort();
 const modeChange=()=>{const f=$('yt-form').elements;for(const n of ['term','days','duration','order'])f[n].disabled=f.mode.value==='popular';};
 $('yt-form').elements.mode.onchange=modeChange;modeChange();
-$('yt-clear').onclick=()=>{ytEpoch++;ytController?.abort();ytController=null;$('yt-rows').replaceChildren();$('yt-submit').disabled=!validSession('youtube');ytStatus('조회 결과 초기화 완료');};
+$('yt-clear').onclick=()=>{ytEpoch++;ytController?.abort();ytController=null;clearYTGroups();$('yt-rows').replaceChildren();updateYTControls();ytStatus('조회 결과 초기화 완료');};
 function showYT(videos){$('yt-rows').replaceChildren();for(const v of videos){const tr=document.createElement('tr');const title=document.createElement('td'),a=document.createElement('a');a.href=v.url;a.target='_blank';a.rel='noopener';a.textContent=v.title??v.id;title.append(a,document.createElement('br'),document.createTextNode(v.channel??'—'));tr.append(title);for(const value of [v.views,v.likes,v.comments,v.publishedAt,v.duration,v.tags.join(' · ')]){const td=document.createElement('td');td.textContent=value??'—';tr.append(td);}$('yt-rows').append(tr);}}
-$('yt-form').onsubmit=async e=>{e.preventDefault();if(!$('yt-consent').checked||!validSession('youtube'))return;const epoch=++ytEpoch;ytController?.abort();ytController=new AbortController();const form=$('yt-form').elements;const opts={mode:form.mode.value,region:form.region.value,days:form.days.value,duration:form.duration.value,order:form.order.value,limit:form.limit.value,term:form.term.value};$('yt-submit').disabled=true;$('yt-rows').replaceChildren();ytStatus('YouTube 조회 중…');try{const videos=await discoverYouTube(opts,{accessToken:sessions.youtube.token,signal:ytController.signal});if(epoch!==ytEpoch)return;showYT(videos);ytStatus('YouTube API · '+opts.region+' · '+(opts.mode==='popular'?'인기 차트':'최근 영상 검색')+' · '+videos.length+'개 · '+new Date().toLocaleString()+(videos.length?'':' · 결과 없음'));}catch(err){if(epoch===ytEpoch)ytStatus(err.message);}finally{if(epoch===ytEpoch){$('yt-submit').disabled=!validSession('youtube');ytController=null;}}};
+$('yt-form').onsubmit=async e=>{e.preventDefault();if(!$('yt-consent').checked||!validSession('youtube'))return;const epoch=++ytEpoch;ytController?.abort();clearYTGroups();ytController=new AbortController();updateYTControls();const form=$('yt-form').elements;const opts={mode:form.mode.value,region:form.region.value,days:form.days.value,duration:form.duration.value,order:form.order.value,limit:form.limit.value,term:form.term.value};$('yt-submit').disabled=true;$('yt-rows').replaceChildren();ytStatus('YouTube 조회 중…');try{const videos=await discoverYouTube(opts,{accessToken:sessions.youtube.token,signal:ytController.signal});if(epoch!==ytEpoch)return;showYT(videos);ytStatus('YouTube API · '+opts.region+' · '+(opts.mode==='popular'?'인기 차트':'최근 영상 검색')+' · '+videos.length+'개 · '+new Date().toLocaleString()+(videos.length?'':' · 결과 없음'));}catch(err){if(epoch===ytEpoch)ytStatus(err.message);}finally{if(epoch===ytEpoch){ytController=null;updateYTControls();}}};
+
+$('yt-batch').onclick=async()=>{
+ if(!$('yt-consent').checked||!validSession('youtube')||ytController)return;
+ const epoch=++ytEpoch,controller=new AbortController();ytController=controller;clearYTGroups();$('yt-rows').replaceChildren();updateYTControls();
+ try{
+ const result=await discoverKoreaEntertainment({accessToken:sessions.youtube.token,signal:controller.signal,onProgress:({completed,total,term})=>{if(epoch===ytEpoch)batchStatus((completed+1)+'/'+total+' · '+term+' 조회 중…');},onGroup:g=>{
+ if(epoch!==ytEpoch)return;const index=ytGroups.push(g)-1;$('yt-group').append(new Option(g.term+(g.status==='error'?' · 실패':' · '+g.videos.length+'개'),String(index)));$('yt-group').disabled=false;if(index===0){$('yt-group').value='0';showGroup(0);}
+ }});
+ if(epoch===ytEpoch)batchStatus((result.cancelled?'중지 · ':'')+result.completed+'/'+result.total+'개 탐색 처리 · 성공 '+result.groups.filter(g=>g.status==='ok').length+'개 · 결과는 현재 페이지에서만 확인');
+ }catch(e){if(epoch===ytEpoch)batchStatus(e.message);}
+ finally{if(epoch===ytEpoch){ytController=null;updateYTControls();}}
+};
 
 const sessions={drive:null,youtube:null}, generations={drive:0,youtube:0}, timers={google:null};
 let pendingAuth=null,authTimeout=null,driveBusy=false,connectedRoot='',gisState='loading';
@@ -29,7 +47,7 @@ const driveStatus=t=>{$('drive-status').textContent=t;};
 function updateAuth(){
  $('auth-status').textContent='Drive: '+(validSession('drive')?'연결됨':'미연결')+' · YouTube: '+(validSession('youtube')?'연결됨':'미연결')+(!configuredClientId?' · 배포 OAuth 설정 누락':gisState==='loading'?' · Google 인증 모듈 로딩 중':gisState==='error'?' · Google 인증 모듈 로딩 실패':' · Google 인증 모듈 준비됨')+(pendingAuth?' · 인증 응답 대기 중':'')+(driveBusy?' · Drive 확인/작업 중':'');
  $('drive-save').disabled=$('drive-load').disabled=!validSession('drive')||!connectedRoot||driveBusy;
- $('yt-submit').disabled=!validSession('youtube')||!!ytController||!$('yt-consent').checked;
+ updateYTControls();
  $('google-connect').disabled=!!pendingAuth||driveBusy||!configuredClientId||gisState==='loading';
  $('google-connect').textContent=validSession('drive')&&validSession('youtube')?'Reconnect Google':'Connect Google';
  $('google-disconnect').disabled=!pendingAuth&&!driveBusy&&!validSession('drive')&&!validSession('youtube');
@@ -46,7 +64,7 @@ function disconnect(){
  if(pendingAuth)finishAuth(pendingAuth);
  for(const k of ['drive','youtube']){generations[k]++;sessions[k]=null;}
  clearTimeout(timers.google);timers.google=null;
- ytEpoch++;ytController?.abort();ytController=null;$('yt-rows').replaceChildren();ytStatus('YouTube 연결 해제 · 결과 삭제');
+ ytEpoch++;ytController?.abort();ytController=null;clearYTGroups();$('yt-rows').replaceChildren();ytStatus('YouTube 연결 해제 · 결과 삭제');
  connectedRoot='';$('relay-status').textContent='Relay: Google Drive 연결 필요';driveStatus('Drive 연결 해제');
  clearIdea();trendSnapshot=null;trendLoadId++;$('trend-rows').replaceChildren();$('trend-empty').hidden=true;
  $('trend-refresh').disabled=$('trend-load').disabled=$('trend-region').disabled=false;

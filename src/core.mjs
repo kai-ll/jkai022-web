@@ -19,7 +19,7 @@ export function youtubeParams(opts, now=new Date()) {
   const common={regionCode:region,maxResults:String(limit)};
   if(mode==='popular') return {endpoint:'videos',params:{...common,part:'snippet,statistics,contentDetails',chart:'mostPopular'}};
   if(mode!=='search'||![1,3,7,30].includes(Number(days))||!['short','any'].includes(duration)||!['viewCount','date','relevance'].includes(order)) throw Error('검색 조건을 확인하세요.');
-  return {endpoint:'search',params:{...common,part:'snippet',type:'video',order,videoDuration:duration,publishedAfter:new Date(now.getTime()-Number(days)*86400000).toISOString(),...(String(term||'').trim()?{q:String(term).trim()}:{} )}};
+  return {endpoint:'search',params:{...common,part:'snippet',type:'video',order,videoDuration:duration,...(region==='KR'?{relevanceLanguage:'ko'}:{}),publishedAfter:new Date(now.getTime()-Number(days)*86400000).toISOString(),...(String(term||'').trim()?{q:String(term).trim()}:{} )}};
 }
 async function ytRequest(endpoint,params,accessToken,fetcher,signal){
   const u=new URL(endpoint,YT_BASE);u.search=new URLSearchParams(params).toString();
@@ -350,4 +350,17 @@ export async function saveIdeaReviews(root,entries,token,fetcher=globalThis.fetc
  await requirePrivateItem(f.id,token,fetcher,name,parent);
  if(await (await driveReq(driveUrl(f.id,{alt:'media'}),token,fetcher)).text()!==raw)throw Error('검토 결과 재조회 검증 실패');
  return name;
+}
+
+export const koreaEntertainmentQueries=Object.freeze(['챌린지','밈','생활 공감','골프 코미디']);
+export function koreaEntertainmentPlan(){return koreaEntertainmentQueries.map(term=>({mode:'search',region:'KR',days:3,duration:'short',order:'viewCount',limit:10,term}));}
+export async function discoverKoreaEntertainment({accessToken,fetcher=globalThis.fetch,now=new Date(),signal,onGroup=()=>{},onProgress=()=>{}}={}){
+ const groups=[],plan=koreaEntertainmentPlan();
+ for(const opts of plan){
+  if(signal?.aborted)break;
+  onProgress({completed:groups.length,total:plan.length,term:opts.term});
+  try{const videos=await discoverYouTube(opts,{accessToken,fetcher,now,signal});if(signal?.aborted)break;const group={term:opts.term,status:'ok',videos};groups.push(group);onGroup(group);}
+  catch(e){if(signal?.aborted)break;const group={term:opts.term,status:'error',error:String(e.message),videos:[]};groups.push(group);onGroup(group);if(/HTTP (401|403|429)|할당량/.test(group.error))break;}
+ }
+ return {groups,completed:groups.length,total:plan.length,cancelled:!!signal?.aborted};
 }
