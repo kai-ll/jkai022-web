@@ -1,4 +1,4 @@
-import {merge,latest} from './core.mjs';
+import {merge,latest,discoverYouTube} from './core.mjs';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -9,3 +9,12 @@ $('entry').onsubmit=e=>{e.preventDefault();try{const x=Object.fromEntries(new Fo
 $('filter').onchange=render;$('query').oninput=render;
 $('export').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='jkai022-observations.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
 $('import').onchange=async e=>{try{const incoming=JSON.parse(await e.target.files[0].text());if(!Array.isArray(incoming))throw Error('JSON 배열 형식이 필요합니다.');save(merge(data,incoming));status('가져오기 완료');}catch(err){status(err.message);}finally{e.target.value='';}};render();
+
+$('manual-clear').onclick=()=>{if(confirm('브라우저에 저장된 수동 관측 전체를 삭제할까요?')){try{localStorage.removeItem(key);data=[];render();status('수동 기록 삭제 완료');}catch{status('수동 기록 삭제 실패');}}};
+let ytController=null, ytEpoch=0;
+const ytStatus=t=>{$('yt-status').textContent=t;};
+const modeChange=()=>{const f=$('yt-form').elements;for(const n of ['term','days','duration','order'])f[n].disabled=f.mode.value==='popular';};
+$('yt-form').elements.mode.onchange=modeChange;modeChange();
+$('yt-clear').onclick=()=>{ytEpoch++;ytController?.abort();ytController=null;$('yt-form').elements.apiKey.value='';$('yt-rows').replaceChildren();$('yt-submit').disabled=false;ytStatus('API 키 및 조회 결과 초기화 완료');};
+function showYT(videos){$('yt-rows').replaceChildren();for(const v of videos){const tr=document.createElement('tr');const title=document.createElement('td'),a=document.createElement('a');a.href=v.url;a.target='_blank';a.rel='noopener';a.textContent=v.title??v.id;title.append(a,document.createElement('br'),document.createTextNode(v.channel??'—'));tr.append(title);for(const value of [v.views,v.likes,v.comments,v.publishedAt,v.duration,v.tags.join(' · ')]){const td=document.createElement('td');td.textContent=value??'—';tr.append(td);}$('yt-rows').append(tr);}}
+$('yt-form').onsubmit=async e=>{e.preventDefault();if(!$('yt-form').elements.consent.checked)return;const epoch=++ytEpoch;ytController?.abort();ytController=new AbortController();const form=$('yt-form').elements;const opts={mode:form.mode.value,region:form.region.value,days:form.days.value,duration:form.duration.value,order:form.order.value,limit:form.limit.value,term:form.term.value};$('yt-submit').disabled=true;$('yt-rows').replaceChildren();ytStatus('YouTube 조회 중…');try{const videos=await discoverYouTube(opts,{apiKey:form.apiKey.value,signal:ytController.signal});if(epoch!==ytEpoch)return;showYT(videos);ytStatus('YouTube API · '+opts.region+' · '+(opts.mode==='popular'?'인기 차트':'최근 영상 검색')+' · '+videos.length+'개 · '+new Date().toLocaleString()+(videos.length?'':' · 결과 없음'));}catch(err){if(epoch===ytEpoch)ytStatus(err.message);}finally{if(epoch===ytEpoch){$('yt-submit').disabled=false;ytController=null;}}};
