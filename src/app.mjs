@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot} from './core.mjs?v=0.4.5';
+import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot} from './core.mjs?v=0.4.6';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -21,6 +21,7 @@ $('yt-form').onsubmit=async e=>{e.preventDefault();if(!$('yt-consent').checked||
 
 const sessions={drive:null,youtube:null}, generations={drive:0,youtube:0}, timers={google:null};
 let pendingAuth=null,authTimeout=null,driveBusy=false,connectedRoot='',gisState='loading';
+let tabStorage;try{tabStorage=window.sessionStorage;}catch{}
 const authNotice=t=>{$('auth-error').textContent=t;};
 let configuredClientId='';try{configuredClientId=oauthClientId(document.querySelector('meta[name="google-oauth-client-id"]')?.content);}catch{}
 const validSession=k=>sessions[k]&&sessions[k].expires>Date.now();
@@ -40,6 +41,7 @@ function finishAuth(ticket){
  clearTimeout(authTimeout);pendingAuth=null;updateAuth();return true;
 }
 function disconnect(){
+ clearGoogleSession(tabStorage);
  if(pendingAuth)finishAuth(pendingAuth);
  for(const k of ['drive','youtube']){generations[k]++;sessions[k]=null;}
  clearTimeout(timers.google);timers.google=null;
@@ -49,6 +51,29 @@ function disconnect(){
  $('trend-refresh').disabled=$('trend-load').disabled=$('trend-region').disabled=false;
  trendStatus('Google Drive 연결 후 실시간 수집을 누르세요.');
  updateAuth();
+}
+async function activateGoogleSession(session,root,epoch,restored){
+   authNotice(restored?'이전 Google 연결 복원 중…':'Google 인증 성공 · JKAI022 폴더 확인 중…');
+   root=await resolveDriveRoot(root,session.token);await snapshotFolder(root,session.token);
+   if(epoch!==generations.drive)return;
+   if(session.expires<=Date.now())throw Error('Google 인증이 만료되었습니다. 다시 연결하세요.');
+   connectedRoot=root;$('drive-root').value=root;
+   sessions.drive=sessions.youtube=session;
+   timers.google=setTimeout(()=>{disconnect();authNotice('Google 인증 만료 · 다시 연결하세요.');},Math.max(0,session.expires-Date.now()));
+   const saved=rememberGoogleSession(tabStorage,configuredClientId,session,root);
+   authNotice((restored?'Google 연결 복원 완료':'Google Drive 및 YouTube 읽기 전용 연결 완료')+(saved?'':' · 탭 저장소 사용 불가, 새로고침 시 재연결 필요'));driveStatus('Google Drive 연결 완료 · JKAI022/snapshots 확인됨');ytStatus('YouTube 읽기 전용 연결 완료');
+   $('relay-status').textContent='Relay: 설정 및 인증 확인 중…';
+   try{await checkSharedRelay(root,session.token);if(epoch===generations.drive)$('relay-status').textContent='Relay: 연결됨';}
+   catch{if(epoch===generations.drive)$('relay-status').textContent='Relay: 연결 실패 · 비공개 config/relay.json 및 Relay 인증 확인 필요';}
+}
+async function restoreConnection(){
+ const saved=restoreGoogleSession(tabStorage,configuredClientId);
+ if(!saved)return;
+ const epoch=generations.drive;
+ $('yt-consent').checked=true;$('drive-root').value=saved.root;driveBusy=true;updateAuth();
+ try{await activateGoogleSession(saved.session,saved.root,epoch,true);}
+ catch{if(epoch===generations.drive){disconnect();authNotice('이전 연결을 복원할 수 없습니다. Google을 다시 연결하세요.');}}
+ finally{driveBusy=false;updateAuth();}
 }
 function connect(){
  if(pendingAuth||driveBusy)return;
@@ -69,17 +94,7 @@ function connect(){
   driveBusy=true;updateAuth();
   try{
    const session=oauthSession(response,googleScopes);
-   authNotice('Google 인증 성공 · JKAI022 폴더 확인 중…');
-   root=await resolveDriveRoot(root,session.token);await snapshotFolder(root,session.token);
-   if(epoch!==generations.drive)return;
-   if(session.expires<=Date.now())throw Error('Google 인증이 만료되었습니다. 다시 연결하세요.');
-   connectedRoot=root;$('drive-root').value=root;
-   sessions.drive=sessions.youtube=session;
-   timers.google=setTimeout(()=>{disconnect();authNotice('Google 인증 만료 · 다시 연결하세요.');},Math.max(0,session.expires-Date.now()));
-   authNotice('Google Drive 및 YouTube 읽기 전용 연결 완료');driveStatus('Google Drive 연결 완료 · JKAI022/snapshots 확인됨');ytStatus('YouTube 읽기 전용 연결 완료');
-   $('relay-status').textContent='Relay: 설정 및 인증 확인 중…';
-   try{await checkSharedRelay(root,session.token);if(epoch===generations.drive)$('relay-status').textContent='Relay: 연결됨';}
-   catch{if(epoch===generations.drive)$('relay-status').textContent='Relay: 연결 실패 · 비공개 config/relay.json 및 Relay 인증 확인 필요';}
+   await activateGoogleSession(session,root,epoch,false);
   }catch(e){if(epoch===generations.drive){disconnect();authNotice('Google 연결 실패 · '+e.message+' · Drive와 YouTube 권한을 모두 확인하세요.');}}
   finally{driveBusy=false;updateAuth();}
  }}).requestAccessToken({prompt:'select_account'});}catch{fail({type:'popup_failed_to_open'});}
@@ -156,4 +171,4 @@ async function loadTrends(kind='collect'){
 }
 $('trend-region').onchange=renderTrends;$('trend-filter').oninput=renderTrends;$('trend-refresh').onclick=()=>loadTrends('collect');$('trend-load').onclick=()=>loadTrends('load');setTrendLinks();
 
-updateAuth();loadGis();
+updateAuth();loadGis();void restoreConnection();

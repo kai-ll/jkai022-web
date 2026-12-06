@@ -219,3 +219,21 @@ export async function loadTrendSnapshot(root,region,token,fetcher=globalThis.fet
  if(!f)throw Error('이 국가의 저장된 트렌드 기록이 없습니다.');
  const s=await driveJson(driveUrl(f.id,{alt:'media'}),token,fetcher);trendRegion(s,region);return s;
 }
+
+export const googleSessionKey='jkai022.google.session.v1';
+export function clearGoogleSession(storage){try{storage?.removeItem(googleSessionKey);}catch{}}
+export function restoreGoogleSession(storage,clientId,now=Date.now()){
+ try{
+ const value=JSON.parse(storage?.getItem(googleSessionKey)||'null');
+ if(!value)return null;
+ if(value.version!==1||value.clientId!==oauthClientId(clientId)||value.consent!==true||value.scope!==googleScopes||typeof value.token!=='string'||!value.token||value.token.length>8192||!Number.isFinite(value.expires)||value.expires<=now||value.expires>now+24*3600000||folderId(value.root)!==value.root)throw Error('Invalid saved session');
+ return {session:{token:value.token,expires:value.expires},root:value.root};
+ }catch{clearGoogleSession(storage);return null;}
+}
+export function rememberGoogleSession(storage,clientId,session,root,now=Date.now()){
+ try{
+ const value={version:1,clientId:oauthClientId(clientId),consent:true,scope:googleScopes,token:session.token,expires:session.expires,root:folderId(root)};
+ storage.setItem(googleSessionKey,JSON.stringify(value));
+ return !!restoreGoogleSession(storage,clientId,now);
+ }catch{clearGoogleSession(storage);return false;}
+}
