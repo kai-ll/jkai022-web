@@ -254,15 +254,34 @@ function ideaText(value,max,required=false){
  return s;
 }
 export function ideaDraft(evidence,input,createdAt=new Date().toISOString()){
+ return buildIdeaDraft(validatePlanningEvidence(evidence),input,createdAt);
+}
+function buildIdeaDraft(evidence,input,createdAt){
  const rights=input.rights;
  if(!['pending','reviewed','blocked'].includes(rights)||!Number.isFinite(Date.parse(createdAt)))throw Error('권리 검토 상태를 확인하세요.');
- return {schema:'jkai022.idea-draft.v1',status:'draft',approval:null,createdAt:new Date(createdAt).toISOString(),evidence:validatePlanningEvidence(evidence),series:ideaText(input.series,120,true),title:ideaText(input.title,160,true),rationale:ideaText(input.rationale,2000,true),story:ideaText(input.story,4000,true),tags:ideaText(input.tags,500).split(',').map(s=>s.trim()).filter(Boolean),rights:{status:rights,note:ideaText(input.rightsNote,2000,rights==='reviewed'||rights==='blocked')},score:null};
+ return {schema:'jkai022.idea-draft.v1',status:'draft',approval:null,createdAt:new Date(createdAt).toISOString(),evidence,series:ideaText(input.series,120,true),title:ideaText(input.title,160,true),rationale:ideaText(input.rationale,2000,true),story:ideaText(input.story,4000,true),tags:ideaText(input.tags,500).split(',').map(s=>s.trim()).filter(Boolean),rights:{status:rights,note:ideaText(input.rightsNote,2000,rights==='reviewed'||rights==='blocked')},score:null};
+}
+
+function editorialUrl(value){
+ const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port||u.hostname==='localhost'||!u.hostname.includes('.'))throw Error('공개 HTTPS 출처 필요');
+ return u.href;
+}
+export function editorialEvidence(e){
+ if(e?.kind!=='public-editorial'||!allowedRegions.includes(e.region)||e.traffic!==null||e.publishedAt!==null||!Number.isFinite(Date.parse(e.observedAt))||!Array.isArray(e.sources)||e.sources.length<1||e.sources.length>8)throw Error('공개 트렌드 근거 오류');
+ const term=ideaText(e.term,300,true),observedAt=new Date(e.observedAt).toISOString(),seen=new Set();
+ const sources=e.sources.map(s=>{
+  const url=editorialUrl(s.url);if(seen.has(url))throw Error('출처 중복');seen.add(url);
+  if(s.publishedAt!==null&&(!/^\d{4}-\d{2}-\d{2}$/.test(s.publishedAt)||!Number.isFinite(Date.parse(s.publishedAt))||new Date(s.publishedAt).toISOString().slice(0,10)!==s.publishedAt||Date.parse(s.publishedAt)>Date.parse(observedAt)))throw Error('출처 날짜 오류');
+  return {url,title:ideaText(s.title,300,true),publishedAt:s.publishedAt,note:ideaText(s.note,1000,true)};
+ });
+ return {kind:'public-editorial',region:e.region,term,traffic:null,publishedAt:null,observedAt,source:sources[0].url,explore:trendsLinks(e.region,term).explore,sources};
 }
 // v1 is preserved verbatim for historical review hashes. v2 adds search-intent metadata.
 export function parseIdeaDraft(raw){
  const d=typeof raw==='string'?JSON.parse(raw):raw;
- if(!['jkai022.idea-draft.v1','jkai022.idea-draft.v2'].includes(d?.schema)||d.status!=='draft'||d.approval!==null||d.score!==null||!Array.isArray(d.tags)||d.tags.some(x=>typeof x!=='string'))throw Error('기획 초안 형식 오류');
- const base=ideaDraft(d.evidence,{...d,tags:d.tags.join(','),rights:d.rights?.status,rightsNote:d.rights?.note},d.createdAt);
+ if(!['jkai022.idea-draft.v1','jkai022.idea-draft.v2','jkai022.idea-draft.v3'].includes(d?.schema)||d.status!=='draft'||d.approval!==null||d.score!==null||!Array.isArray(d.tags)||d.tags.some(x=>typeof x!=='string'))throw Error('기획 초안 형식 오류');
+ const input={...d,tags:d.tags.join(','),rights:d.rights?.status,rightsNote:d.rights?.note};
+ const base=d.schema==='jkai022.idea-draft.v3'?buildIdeaDraft(editorialEvidence(d.evidence),input,d.createdAt):ideaDraft(d.evidence,input,d.createdAt);
  if(d.schema==='jkai022.idea-draft.v1')return base;
  const s=d.search;
  if(!s||!['pass','hold','fail'].includes(s.fit)||s.keyword!==base.evidence.term)throw Error('목표 검색어 및 적합성 오류');
@@ -271,7 +290,7 @@ export function parseIdeaDraft(raw){
  if(!hashtags||hashtags.some(x=>!/^#[^\s#]+$/u.test(x)))throw Error('해시태그 형식 오류');
  const search={keyword:base.evidence.term,intent:text('intent',1200),fit:s.fit,fitReason:text('fitReason',2000),youtubeTitle:text('youtubeTitle',100),youtubeDescription:text('youtubeDescription',5000),instagramCaption:text('instagramCaption',2200),hashtags,verification:text('verification',2000)};
  if(s.fit==='pass'&&(!search.youtubeTitle.normalize('NFKC').toLowerCase().includes(search.keyword.normalize('NFKC').toLowerCase())||!search.instagramCaption.normalize('NFKC').toLowerCase().includes(search.keyword.normalize('NFKC').toLowerCase())))throw Error('제목 및 캡션에 실제 목표 검색어가 필요합니다.');
- return {...base,schema:'jkai022.idea-draft.v2',search};
+ return {...base,schema:d.schema,search};
 
 }
 export function ideaPrompt(evidence,series=''){
@@ -342,7 +361,7 @@ export async function saveIdeaReviews(root,entries,token,fetcher=globalThis.fetc
  const payload=ideaReviewPayload(entries);
  for(const d of payload.decisions){const i=board.ideas.find(x=>x.fileId===d.fileId&&x.version===d.version);if(!i)throw Error('기획 원본이 변경되었습니다. 새로고침하세요.');
  if(i.review)throw Error('이미 검토된 후보입니다. 새 버전의 기획을 요청하세요.');
- if(d.decision==='approved'&&(i.draft.rights.status!=='reviewed'||i.draft.schema!=='jkai022.idea-draft.v2'||i.draft.search.fit!=='pass'))throw Error('검색 의도 적합성 및 권리 검토를 통과한 새 기획만 승인할 수 있습니다.');}
+ if(d.decision==='approved'&&(i.draft.rights.status!=='reviewed'||!['jkai022.idea-draft.v2','jkai022.idea-draft.v3'].includes(i.draft.schema)||i.draft.search.fit!=='pass'))throw Error('검색 의도 적합성 및 권리 검토를 통과한 새 기획만 승인할 수 있습니다.');}
  const parent=await ideasFolder(root,token,fetcher),name='review_'+payload.createdAt.replace(/[:.]/g,'-')+'_'+uuid()+'.json',boundary='jkai_'+uuid(),raw=JSON.stringify(payload);
  const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name,parents:[parent],mimeType:'application/json'})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+raw+'\r\n--'+boundary+'--\r\n';
  const f=await driveJson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,mimeType',token,fetcher,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});

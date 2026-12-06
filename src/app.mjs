@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,discoverKoreaEntertainment,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews} from './core.mjs?v=0.6.2';
+import {merge,latest,discoverYouTube,discoverKoreaEntertainment,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews} from './core.mjs?v=0.6.3';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -209,8 +209,8 @@ function renderIdeaBoard(){
   const add=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;card.append(el);return el;};
   add('h3',d.series+' · '+d.title);
   add('p',(i.review?'검토: '+({approved:'승인',revise:'수정 요청',rejected:'반려',hold:'보류'}[i.review.decision]):'검토 대기')+' · '+new Date(d.createdAt).toLocaleString());
-  add('p','근거: '+d.evidence.term+' · '+d.evidence.region+' · Google 검색량 '+(d.evidence.traffic??'미확인')+' · '+new Date(d.evidence.observedAt).toLocaleString());
-  const link=add('a','트렌드 출처 ↗');link.href=d.evidence.source;link.target='_blank';link.rel='noopener';
+  add('p','근거: '+d.evidence.term+' · '+d.evidence.region+' · '+(d.evidence.kind==='public-editorial'?'공개 트렌드 자료 · 검색량 미확인':'Google 검색량 '+(d.evidence.traffic??'미확인'))+' · '+new Date(d.evidence.observedAt).toLocaleString());
+  if(d.evidence.kind==='public-editorial'){for(const s of d.evidence.sources){const link=add('a',s.title+' ↗');link.href=s.url;link.target='_blank';link.rel='noopener noreferrer';add('p',(s.publishedAt??'게시일 미확인')+' · '+s.note);}}else{const link=add('a','트렌드 출처 ↗');link.href=d.evidence.source;link.target='_blank';link.rel='noopener';}
   add('pre','활용 근거: '+d.rationale+'\n\n스토리: '+d.story+'\n\n태그: '+d.tags.join(', ')+'\n\n권리: '+d.rights.status+' · '+d.rights.note+'\n평가 점수: 미산정');
   if(d.search){add('pre','목표 검색어: '+d.search.keyword+'\n검색 의도: '+d.search.intent+'\n적합성: '+d.search.fit+' · '+d.search.fitReason+'\n검증: '+d.search.verification+'\n\nYouTube 제목: '+d.search.youtubeTitle+'\n설명: '+d.search.youtubeDescription+'\nInstagram 캡션: '+d.search.instagramCaption+'\n해시태그: '+d.search.hashtags.join(' '));}else add('p','이전 기획 규격 · 검색 의도 및 업로드 정보 보완 필요 (승인 불가)');
   if(i.review){add('p','검토 의견: '+(i.review.note||'없음'));$('idea-list').append(card);continue;}
