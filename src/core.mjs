@@ -284,3 +284,58 @@ export async function loadIdeaDraft(root,token,fetcher=globalThis.fetch){
  await requirePrivateItem(f.id,token,fetcher,f.name,parent);
  return {name:f.name,draft:parseIdeaDraft(await driveJson(driveUrl(f.id,{alt:'media'}),token,fetcher))};
 }
+
+export function ideaReviewPayload(entries,createdAt=new Date().toISOString()){
+ if(!Array.isArray(entries)||entries.length<1||entries.length>100||!Number.isFinite(Date.parse(createdAt)))throw Error('검토 결과 형식 오류');
+ const seen=new Set();
+ const decisions=entries.map(x=>{
+  const fileId=folderId(x.fileId),version=String(x.version||'');
+  if(!/^[a-f0-9]{64}$/.test(version)||seen.has(fileId)||!['approved','revise','rejected','hold'].includes(x.decision))throw Error('검토 대상 또는 상태 오류');
+  seen.add(fileId);
+  const note=ideaText(x.note,2000,['revise','rejected'].includes(x.decision));
+  return {fileId,version,decision:x.decision,note};
+ });
+ return {schema:'jkai022.idea-review.v1',createdAt:new Date(createdAt).toISOString(),decisions};
+}
+async function digestIdea(d){const bytes=new TextEncoder().encode(JSON.stringify(parseIdeaDraft(d)));return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');}
+async function listIdeaFiles(parent,token,fetcher){
+ const q="'"+parent+"' in parents and trashed = false and mimeType = 'application/json'";
+ const files=[];let pageToken;
+ do{const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,incompleteSearch,files(id,name,parents,mimeType)',orderBy:'createdTime desc',pageSize:'100',...(pageToken?{pageToken}:{})}),token,fetcher);
+ if(l.incompleteSearch||!Array.isArray(l.files))throw Error('Drive 목록 조회 불완전');
+ files.push(...l.files.filter(x=>x.parents?.includes(parent)&&x.mimeType==='application/json'&&/^(idea_|review_)[\w-]+\.json$/.test(x.name)));
+ pageToken=l.nextPageToken;
+ if(files.length>1000)throw Error('검토 파일이 1000개를 초과했습니다.');
+ }while(pageToken);
+ return files;
+}
+export async function loadIdeaBoard(root,token,fetcher=globalThis.fetch){
+ const parent=await ideasFolder(root,token,fetcher),files=await listIdeaFiles(parent,token,fetcher),ideas=[],reviews=[],errors=[];
+ // Invalid or unreadable review files prevent writing decisions over incomplete history.
+ for(let i=0;i<files.length;i+=6){
+ await Promise.all(files.slice(i,i+6).map(async f=>{
+ try{await requirePrivateItem(f.id,token,fetcher,f.name,parent);const raw=await driveJson(driveUrl(f.id,{alt:'media'}),token,fetcher);
+ if(f.name.startsWith('review_')){if(raw.schema!=='jkai022.idea-review.v1')throw Error('review schema');reviews.push({...ideaReviewPayload(raw.decisions,raw.createdAt),id:f.id});}
+ else{const draft=parseIdeaDraft(raw);ideas.push({fileId:f.id,name:f.name,draft,version:await digestIdea(draft)});}
+ }catch{errors.push(f.name);}
+ }));
+ }
+ const latest=new Map();reviews.sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)||a.id.localeCompare(b.id));
+ for(const r of reviews)for(const d of r.decisions)latest.set(d.fileId+':'+d.version,{...d,reviewedAt:r.createdAt});
+ return {ideas:ideas.sort((a,b)=>Date.parse(b.draft.createdAt)-Date.parse(a.draft.createdAt)||a.fileId.localeCompare(b.fileId)).map(i=>({...i,review:latest.get(i.fileId+':'+i.version)||null})),errors};
+}
+export async function saveIdeaReviews(root,entries,token,fetcher=globalThis.fetch,uuid=()=>crypto.randomUUID()){
+ const board=await loadIdeaBoard(root,token,fetcher);
+ if(board.errors.length)throw Error('검토 기록 일부를 읽을 수 없어 저장을 중단합니다.');
+ const payload=ideaReviewPayload(entries);
+ for(const d of payload.decisions){const i=board.ideas.find(x=>x.fileId===d.fileId&&x.version===d.version);if(!i)throw Error('기획 원본이 변경되었습니다. 새로고침하세요.');
+ if(i.review)throw Error('이미 검토된 후보입니다. 새 버전의 기획을 요청하세요.');
+ if(d.decision==='approved'&&i.draft.rights.status!=='reviewed')throw Error('권리 검토 완료 후보만 승인할 수 있습니다.');}
+ const parent=await ideasFolder(root,token,fetcher),name='review_'+payload.createdAt.replace(/[:.]/g,'-')+'_'+uuid()+'.json',boundary='jkai_'+uuid(),raw=JSON.stringify(payload);
+ const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name,parents:[parent],mimeType:'application/json'})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+raw+'\r\n--'+boundary+'--\r\n';
+ const f=await driveJson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,mimeType',token,fetcher,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
+ if(!f.id||f.name!==name||!f.parents?.includes(parent)||f.mimeType!=='application/json')throw Error('검토 파일 저장 확인 실패');
+ await requirePrivateItem(f.id,token,fetcher,name,parent);
+ if(await (await driveReq(driveUrl(f.id,{alt:'media'}),token,fetcher)).text()!==raw)throw Error('검토 결과 재조회 검증 실패');
+ return name;
+}
