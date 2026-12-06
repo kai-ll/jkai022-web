@@ -122,3 +122,67 @@ export function trendRegion(snapshot,region){
  });
  return {...r,items};
 }
+
+export const SHARED_RELAY='https://jkai020-media-relay.kai-lee-3df.workers.dev';
+export function validateRelayConfig(config){
+ if(config?.version!==1||config.url!==SHARED_RELAY||typeof config.key!=='string'||config.key.length<32||config.key.length>4096||/[\s{}"\\]/.test(config.key))throw Error('020 Relay 설정을 확인하세요.');
+ return config.key;
+}
+async function uniqueChild(parent,name,token,fetcher,folder=false){
+ const q="'"+folderId(parent)+"' in parents and trashed = false and name = '"+name+"'"+(folder?" and mimeType = 'application/vnd.google-apps.folder'":"");
+ const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,files(id,name,parents,mimeType)',pageSize:'100'}),token,fetcher);
+ if(l.nextPageToken||l.files?.length!==1||!l.files[0].parents?.includes(parent)||l.files[0].name!==name||(folder&&l.files[0].mimeType!=='application/vnd.google-apps.folder'))throw Error(name+' 파일/폴더가 없거나 중복됩니다.');
+ return folderId(l.files[0].id);
+}
+export async function readSharedRelay(root,token,fetcher=globalThis.fetch){
+ let id;
+ if(String(root||'').trim()){id=folderId(root);}
+ else{
+ const l=await driveJson(driveUrl('',{q:"name = 'JKAI020' and trashed = false and mimeType = 'application/vnd.google-apps.folder'",fields:'nextPageToken,files(id,name)',pageSize:'100'}),token,fetcher);
+ if(l.nextPageToken||l.files?.length!==1||l.files[0].name!=='JKAI020')throw Error('020 Drive 루트 폴더를 자동 확인할 수 없습니다. 공용 Relay 설정에서 020 폴더 링크를 입력하세요.');
+ id=folderId(l.files[0].id);
+ }
+ const cfg=await uniqueChild(id,'config',token,fetcher,true),file=await uniqueChild(cfg,'relay.json',token,fetcher);
+ return validateRelayConfig(await driveJson(driveUrl(file,{alt:'media'}),token,fetcher));
+}
+export function parseTrendXML(xml,parser=new DOMParser()){
+ if(typeof xml!=='string'||xml.length>2000000||/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml))throw Error('잘못된 RSS');
+ const doc=parser.parseFromString(xml,'application/xml');
+ if(doc.documentElement?.localName!=='rss'||doc.getElementsByTagName('parsererror').length||!doc.getElementsByTagName('channel').length)throw Error('RSS 형식 오류');
+ const items=Array.from(doc.getElementsByTagName('item')).slice(0,100).flatMap(item=>{
+ const get=n=>Array.from(item.children).find(el=>el.localName===n)?.textContent?.trim();
+ const term=get('title');if(!term||term.length>300)return [];
+ const traffic=get('approx_traffic'),date=get('pubDate');
+ return [{term,traffic:traffic&&traffic.length<=80?traffic:null,publishedAt:date&&Number.isFinite(Date.parse(date))?new Date(date).toISOString():null}];
+ });
+ if(!items.length)throw Error('RSS에 유효한 검색어가 없습니다.');
+ return items;
+}
+export async function collectRelayTrends(region,key,fetcher=globalThis.fetch,parse=parseTrendXML){
+ const source=trendsLinks(region).rss;
+ validateRelayConfig({version:1,url:SHARED_RELAY,key});
+ const res=await fetcher(SHARED_RELAY,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({action:'trends_search',region}),credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
+ if(!res.ok)throw Error('Relay HTTP '+res.status+(res.status===401?' · 020 Relay 키 확인':''));
+ const d=await res.json();
+ if(d.region!==region||d.source!==source||!Number.isFinite(Date.parse(d.fetchedAt)))throw Error('Relay 응답 형식 오류');
+ const snapshot={schema:'jkai022.google-trends-rss.v1',generatedAt:d.fetchedAt,regions:{[region]:{source,fetchedAt:d.fetchedAt,status:'ok',items:parse(d.xml)}}};
+ trendRegion(snapshot,region);return snapshot;
+}
+async function trendsFolder(root,token,fetcher){await snapshotFolder(root,token,fetcher);return uniqueChild(folderId(root),'trends',token,fetcher,true);}
+export async function saveTrendSnapshot(root,region,snapshot,token,fetcher=globalThis.fetch,uuid=()=>crypto.randomUUID()){
+ const value=trendRegion(snapshot,region);
+ if(value.status!=='ok'||!value.items.length)throw Error('성공한 RSS 수집만 저장할 수 있습니다.');
+ const payload=JSON.stringify({schema:snapshot.schema,generatedAt:snapshot.generatedAt,regions:{[region]:{source:value.source,fetchedAt:value.fetchedAt,status:value.status,items:value.items}}}),parent=await trendsFolder(root,token,fetcher),name='trends_'+region+'_'+new Date(value.fetchedAt).toISOString().replace(/[:.]/g,'-')+'_'+uuid()+'.json',boundary='jkai_'+uuid();
+ const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name,parents:[parent],mimeType:'application/json'})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+payload+'\r\n--'+boundary+'--\r\n';
+ const file=await driveJson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,mimeType',token,fetcher,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
+ if(!file.id||file.name!==name||!file.parents?.includes(parent)||file.mimeType!=='application/json')throw Error('Drive 저장 메타데이터 불일치');
+ if(await (await driveReq(driveUrl(file.id,{alt:'media'}),token,fetcher)).text()!==payload)throw Error('Drive 저장 내용 검증 실패');
+ return name;
+}
+export async function loadTrendSnapshot(root,region,token,fetcher=globalThis.fetch){
+ trendsLinks(region);const parent=await trendsFolder(root,token,fetcher),q="'"+parent+"' in parents and trashed = false and mimeType = 'application/json' and name contains 'trends_"+region+"_'";
+ const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,files(id,name,parents,mimeType)',orderBy:'createdTime desc',pageSize:'100'}),token,fetcher);
+ const f=l.files?.find(x=>x.name?.startsWith('trends_'+region+'_')&&x.name.endsWith('.json')&&x.parents?.includes(parent)&&x.mimeType==='application/json');
+ if(!f)throw Error('이 국가의 저장된 트렌드 기록이 없습니다.');
+ const s=await driveJson(driveUrl(f.id,{alt:'media'}),token,fetcher);trendRegion(s,region);return s;
+}
