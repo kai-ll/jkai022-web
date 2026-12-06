@@ -11,7 +11,8 @@ export function merge(old, incoming){ const m=new Map(); for(const raw of [...ol
 export function latest(rows){const groups=new Map();for(const x of rows){const k=JSON.stringify([x.platform,x.url]);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(x);}return [...groups.values()].map(g=>{g.sort((a,b)=>Date.parse(b.observedAt)-Date.parse(a.observedAt));const [a,b]=g;const hours=b?(Date.parse(a.observedAt)-Date.parse(b.observedAt))/3600000:0;return {...a,rate:hours>0&&a.views>=b.views?(a.views-b.views)/hours:null};}).sort((a,b)=>(b.rate??-1)-(a.rate??-1));}
 
 const YT_BASE='https://www.googleapis.com/youtube/v3/';
-const allowedRegions=['US','KR','JP','GB','IN','BR'];
+export const defaultRegion='KR';
+const allowedRegions=[defaultRegion,'US','JP','GB','IN','BR'];
 export function youtubeParams(opts, now=new Date()) {
   const {mode,region,days,duration,order,limit,term}=opts;
   if(!allowedRegions.includes(region)||![10,25,50].includes(Number(limit))) throw Error('지역 또는 결과 수가 올바르지 않습니다.');
@@ -257,10 +258,21 @@ export function ideaDraft(evidence,input,createdAt=new Date().toISOString()){
  if(!['pending','reviewed','blocked'].includes(rights)||!Number.isFinite(Date.parse(createdAt)))throw Error('권리 검토 상태를 확인하세요.');
  return {schema:'jkai022.idea-draft.v1',status:'draft',approval:null,createdAt:new Date(createdAt).toISOString(),evidence:validatePlanningEvidence(evidence),series:ideaText(input.series,120,true),title:ideaText(input.title,160,true),rationale:ideaText(input.rationale,2000,true),story:ideaText(input.story,4000,true),tags:ideaText(input.tags,500).split(',').map(s=>s.trim()).filter(Boolean),rights:{status:rights,note:ideaText(input.rightsNote,2000,rights==='reviewed'||rights==='blocked')},score:null};
 }
+// v1 is preserved verbatim for historical review hashes. v2 adds search-intent metadata.
 export function parseIdeaDraft(raw){
  const d=typeof raw==='string'?JSON.parse(raw):raw;
- if(d?.schema!=='jkai022.idea-draft.v1'||d.status!=='draft'||d.approval!==null||d.score!==null||!Array.isArray(d.tags)||d.tags.some(x=>typeof x!=='string'))throw Error('기획 초안 형식 오류');
- return ideaDraft(d.evidence,{...d,tags:d.tags.join(','),rights:d.rights?.status,rightsNote:d.rights?.note},d.createdAt);
+ if(!['jkai022.idea-draft.v1','jkai022.idea-draft.v2'].includes(d?.schema)||d.status!=='draft'||d.approval!==null||d.score!==null||!Array.isArray(d.tags)||d.tags.some(x=>typeof x!=='string'))throw Error('기획 초안 형식 오류');
+ const base=ideaDraft(d.evidence,{...d,tags:d.tags.join(','),rights:d.rights?.status,rightsNote:d.rights?.note},d.createdAt);
+ if(d.schema==='jkai022.idea-draft.v1')return base;
+ const s=d.search;
+ if(!s||!['pass','hold','fail'].includes(s.fit)||s.keyword!==base.evidence.term)throw Error('목표 검색어 및 적합성 오류');
+ const text=(k,max,required=true)=>ideaText(s[k],max,required);
+ const hashtags=Array.isArray(s.hashtags)&&s.hashtags.length<=15?s.hashtags.map(x=>ideaText(x,100,true)):null;
+ if(!hashtags||hashtags.some(x=>!/^#[^\s#]+$/u.test(x)))throw Error('해시태그 형식 오류');
+ const search={keyword:base.evidence.term,intent:text('intent',1200),fit:s.fit,fitReason:text('fitReason',2000),youtubeTitle:text('youtubeTitle',100),youtubeDescription:text('youtubeDescription',5000),instagramCaption:text('instagramCaption',2200),hashtags,verification:text('verification',2000)};
+ if(s.fit==='pass'&&(!search.youtubeTitle.normalize('NFKC').toLowerCase().includes(search.keyword.normalize('NFKC').toLowerCase())||!search.instagramCaption.normalize('NFKC').toLowerCase().includes(search.keyword.normalize('NFKC').toLowerCase())))throw Error('제목 및 캡션에 실제 목표 검색어가 필요합니다.');
+ return {...base,schema:'jkai022.idea-draft.v2',search};
+
 }
 export function ideaPrompt(evidence,series=''){
  const e=validatePlanningEvidence(evidence),s=ideaText(series,120);
@@ -330,7 +342,7 @@ export async function saveIdeaReviews(root,entries,token,fetcher=globalThis.fetc
  const payload=ideaReviewPayload(entries);
  for(const d of payload.decisions){const i=board.ideas.find(x=>x.fileId===d.fileId&&x.version===d.version);if(!i)throw Error('기획 원본이 변경되었습니다. 새로고침하세요.');
  if(i.review)throw Error('이미 검토된 후보입니다. 새 버전의 기획을 요청하세요.');
- if(d.decision==='approved'&&i.draft.rights.status!=='reviewed')throw Error('권리 검토 완료 후보만 승인할 수 있습니다.');}
+ if(d.decision==='approved'&&(i.draft.rights.status!=='reviewed'||i.draft.schema!=='jkai022.idea-draft.v2'||i.draft.search.fit!=='pass'))throw Error('검색 의도 적합성 및 권리 검토를 통과한 새 기획만 승인할 수 있습니다.');}
  const parent=await ideasFolder(root,token,fetcher),name='review_'+payload.createdAt.replace(/[:.]/g,'-')+'_'+uuid()+'.json',boundary='jkai_'+uuid(),raw=JSON.stringify(payload);
  const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name,parents:[parent],mimeType:'application/json'})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+raw+'\r\n--'+boundary+'--\r\n';
  const f=await driveJson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,mimeType',token,fetcher,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});

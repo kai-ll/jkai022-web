@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews} from './core.mjs?v=0.6.0';
+import {merge,latest,discoverYouTube,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews} from './core.mjs?v=0.6.1';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -183,7 +183,8 @@ function clearIdea(){ideaRequest++;ideaBoard=null;ideaChoices.clear();$('idea-li
 function renderIdeaBoard(){
  $('idea-list').replaceChildren();if(!ideaBoard)return;
  const filter=$('idea-filter').value;
- const rows=ideaBoard.ideas.filter(i=>filter==='all'||(filter==='pending'?!i.review:i.review?.decision===filter));
+ const market=$('idea-market').value;
+ const rows=ideaBoard.ideas.filter(i=>(market==='all'||i.draft.evidence.region===market)&&(filter==='all'||(filter==='pending'?!i.review:i.review?.decision===filter)));
  if(!rows.length){const p=document.createElement('p');p.textContent='표시할 기획 후보가 없습니다.';$('idea-list').append(p);}
  for(const i of rows){
   const d=i.draft,card=document.createElement('article');card.className='idea-card';
@@ -193,11 +194,12 @@ function renderIdeaBoard(){
   add('p','근거: '+d.evidence.term+' · '+d.evidence.region+' · Google 검색량 '+(d.evidence.traffic??'미확인')+' · '+new Date(d.evidence.observedAt).toLocaleString());
   const link=add('a','트렌드 출처 ↗');link.href=d.evidence.source;link.target='_blank';link.rel='noopener';
   add('pre','활용 근거: '+d.rationale+'\n\n스토리: '+d.story+'\n\n태그: '+d.tags.join(', ')+'\n\n권리: '+d.rights.status+' · '+d.rights.note+'\n평가 점수: 미산정');
+  if(d.search){add('pre','목표 검색어: '+d.search.keyword+'\n검색 의도: '+d.search.intent+'\n적합성: '+d.search.fit+' · '+d.search.fitReason+'\n검증: '+d.search.verification+'\n\nYouTube 제목: '+d.search.youtubeTitle+'\n설명: '+d.search.youtubeDescription+'\nInstagram 캡션: '+d.search.instagramCaption+'\n해시태그: '+d.search.hashtags.join(' '));}else add('p','이전 기획 규격 · 검색 의도 및 업로드 정보 보완 필요 (승인 불가)');
   if(i.review){add('p','검토 의견: '+(i.review.note||'없음'));$('idea-list').append(card);continue;}
   const choice=ideaChoices.get(i.fileId)||{fileId:i.fileId,version:i.version,decision:'',note:''};
   ideaChoices.set(i.fileId,choice);
   const label=add('label','검토 결정'),sel=document.createElement('select');
-  for(const [value,title] of [['','선택 안 함'],['approved','승인'],['revise','수정 요청'],['rejected','반려'],['hold','보류']]){const opt=document.createElement('option');opt.value=value;opt.textContent=title;if(value==='approved'&&d.rights.status!=='reviewed')opt.disabled=true;sel.append(opt);}
+  for(const [value,title] of [['','선택 안 함'],['approved','승인'],['revise','수정 요청'],['rejected','반려'],['hold','보류']]){const opt=document.createElement('option');opt.value=value;opt.textContent=title;if(value==='approved'&&(d.rights.status!=='reviewed'||d.search?.fit!=='pass'))opt.disabled=true;sel.append(opt);}
   sel.value=choice.decision;sel.disabled=ideaBusy||!!ideaBoard.errors.length;sel.onchange=()=>{choice.decision=sel.value;updateIdeaControls();};label.append(sel);
   const n=add('label','검토 의견'),note=document.createElement('textarea');note.maxLength=2000;note.value=choice.note;note.disabled=sel.disabled;note.oninput=()=>{choice.note=note.value;};n.append(note);$('idea-list').append(card);
  }
@@ -211,7 +213,7 @@ async function refreshIdeaBoard({force=false}={}){
  catch(e){if(epoch===generations.drive&&id===ideaRequest){ideaBoard=null;ideaStatus('기획 후보 조회 실패 · '+e.message);}}
  finally{ideaBusy=false;if(epoch===generations.drive&&id===ideaRequest)renderIdeaBoard();updateIdeaControls();}
 }
-$('idea-filter').onchange=renderIdeaBoard;
+$('idea-filter').onchange=renderIdeaBoard;$('idea-market').onchange=renderIdeaBoard;
 $('idea-load').onclick=()=>{if(Array.from(ideaChoices.values()).some(x=>x.decision||x.note)&&!confirm('저장하지 않은 검토 선택을 버리고 새로고침할까요?'))return;void refreshIdeaBoard({force:true});};
 $('idea-submit').onclick=async()=>{if(ideaBusy||!ideaBoard||ideaBoard.errors.length||!validSession('drive'))return;const entries=Array.from(ideaChoices.values()).filter(x=>x.decision);if(!entries.length)return;if(!confirm(entries.length+'개의 검토 결과를 저장할까요?'))return;
  const epoch=generations.drive;ideaBusy=true;renderIdeaBoard();ideaStatus('검토 결과 일괄 저장 중…');
