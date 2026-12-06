@@ -91,3 +91,15 @@ export async function loadSnapshot(root,token,fetcher=globalThis.fetch){
  if(!f)throw Error('저장된 수동 스냅샷이 없습니다.');
  return {name:f.name,rows:parseSnapshot(await (await driveReq(driveUrl(f.id,{alt:'media'}),token,fetcher)).text())};
 }
+
+export function oauthErrorMessage(code){
+ const reasons={popup_failed_to_open:'Google 인증 팝업을 열 수 없습니다. 브라우저에서 팝업을 허용하세요.',popup_closed:'Google 인증 팝업이 닫혔습니다. 다시 연결하세요.',access_denied:'Google 권한 요청이 거부되었습니다. 다시 연결하고 필요한 권한에 동의하세요.',origin_mismatch:'Google OAuth JavaScript Origin 설정을 확인하세요.',invalid_client:'Google OAuth Client ID 설정을 확인하세요.',invalid_scope:'Google OAuth 권한 범위를 확인하세요.',unauthorized_client:'Google OAuth 클라이언트의 허용 설정을 확인하세요.',admin_policy_enforced:'Google 계정 관리자 정책으로 인증이 차단되었습니다.',interaction_required:'Google 계정 선택 또는 동의가 필요합니다.'};
+ return Object.hasOwn(reasons,code)?reasons[code]+' ('+code+')':'Google 인증이 완료되지 않았습니다. 다시 연결하세요.';
+}
+export async function resolveDriveRoot(value,token,fetcher=globalThis.fetch){
+ if(String(value||'').trim())return folderId(value);
+ const q="'root' in parents and trashed = false and name = 'JKAI022' and mimeType = 'application/vnd.google-apps.folder'";
+ const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,files(id,name,mimeType)',pageSize:'100'}),token,fetcher);
+ if(l.nextPageToken||l.files?.length!==1||l.files[0].name!=='JKAI022'||l.files[0].mimeType!=='application/vnd.google-apps.folder')throw Error('My Drive의 JKAI022 폴더를 하나로 확인할 수 없습니다. 폴더 링크를 입력하고 다시 연결하세요.');
+ return folderId(l.files[0].id);
+}
