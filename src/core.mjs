@@ -125,7 +125,7 @@ export function trendRegion(snapshot,region){
 
 export const SHARED_RELAY='https://jkai020-media-relay.kai-lee-3df.workers.dev';
 export function validateRelayConfig(config){
- if(config?.version!==1||config.url!==SHARED_RELAY||typeof config.key!=='string'||config.key.length<32||config.key.length>4096||/[\s{}"\\]/.test(config.key))throw Error('020 Relay 설정을 확인하세요.');
+ if(config?.version!==1||config.url!==SHARED_RELAY||typeof config.key!=='string'||config.key.length<32||config.key.length>4096||/[\s{}"\\]/.test(config.key))throw Error('Relay 설정을 확인하세요.');
  return config.key;
 }
 async function uniqueChild(parent,name,token,fetcher,folder=false){
@@ -134,16 +134,47 @@ async function uniqueChild(parent,name,token,fetcher,folder=false){
  if(l.nextPageToken||l.files?.length!==1||!l.files[0].parents?.includes(parent)||l.files[0].name!==name||(folder&&l.files[0].mimeType!=='application/vnd.google-apps.folder'))throw Error(name+' 파일/폴더가 없거나 중복됩니다.');
  return folderId(l.files[0].id);
 }
+async function requirePrivateItem(id,token,fetcher,expectedName,expectedParent){
+ const m=await driveJson(driveUrl(id,{fields:'id,name,mimeType,parents,trashed,shared,permissions(type,role)'}),token,fetcher);
+ if(m.id!==id||m.name!==expectedName||m.trashed||m.shared!==false||!m.parents?.includes(expectedParent)||!Array.isArray(m.permissions)||m.permissions.length!==1||m.permissions[0].type!=='user'||m.permissions[0].role!=='owner')throw Error('Relay 설정은 소유자 전용 비공개 Drive에 있어야 합니다.');
+ return m;
+}
+async function relayConfigFolder(root,token,fetcher){
+ const id=folderId(root);await snapshotFolder(id,token,fetcher);
+ const cfg=await uniqueChild(id,'config',token,fetcher,true);
+ await requirePrivateItem(cfg,token,fetcher,'config',id);return cfg;
+}
+async function relayConfigFile(cfg,token,fetcher){
+ const q="'"+cfg+"' in parents and trashed = false and name = 'relay.json'";
+ const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,files(id,name,parents,mimeType)',pageSize:'100'}),token,fetcher);
+ if(l.nextPageToken||!Array.isArray(l.files)||l.files.length>1)throw Error('relay.json이 중복되거나 조회할 수 없습니다.');
+ if(!l.files.length)return null;
+ const f=l.files[0];if(f.name!=='relay.json'||!f.parents?.includes(cfg)||f.mimeType!=='application/json')throw Error('Relay 설정 파일 형식 오류');
+ const id=folderId(f.id);await requirePrivateItem(id,token,fetcher,'relay.json',cfg);return id;
+}
 export async function readSharedRelay(root,token,fetcher=globalThis.fetch){
- let id;
- if(String(root||'').trim()){id=folderId(root);}
- else{
- const l=await driveJson(driveUrl('',{q:"name = 'JKAI020' and trashed = false and mimeType = 'application/vnd.google-apps.folder'",fields:'nextPageToken,files(id,name)',pageSize:'100'}),token,fetcher);
- if(l.nextPageToken||l.files?.length!==1||l.files[0].name!=='JKAI020')throw Error('020 Drive 루트 폴더를 자동 확인할 수 없습니다. 공용 Relay 설정에서 020 폴더 링크를 입력하세요.');
- id=folderId(l.files[0].id);
- }
- const cfg=await uniqueChild(id,'config',token,fetcher,true),file=await uniqueChild(cfg,'relay.json',token,fetcher);
+ const cfg=await relayConfigFolder(root,token,fetcher),file=await relayConfigFile(cfg,token,fetcher);
+ if(!file)throw Error('Relay 설정에서 기존 Access Key를 검증 및 저장하세요.');
  return validateRelayConfig(await driveJson(driveUrl(file,{alt:'media'}),token,fetcher));
+}
+export async function verifyRelayKey(key,fetcher=globalThis.fetch){
+ validateRelayConfig({version:1,url:SHARED_RELAY,key});
+ const r=await fetcher(SHARED_RELAY,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({action:'trends_search',region:'ZZ'}),credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});
+ if(r.status!==400||await r.text()!=='Invalid trends region')throw Error('Relay 키를 검증할 수 없습니다. 기존 키 및 연결 상태를 확인하세요.');
+}
+export async function saveSharedRelay(root,key,token,fetcher=globalThis.fetch,uuid=()=>crypto.randomUUID()){
+ key=validateRelayConfig({version:1,url:SHARED_RELAY,key});
+ const cfg=await relayConfigFolder(root,token,fetcher),existing=await relayConfigFile(cfg,token,fetcher);
+ await verifyRelayKey(key,fetcher);
+ const payload=JSON.stringify({version:1,url:SHARED_RELAY,key});
+ if(existing){
+ const r=await driveReq('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(existing)+'?uploadType=media',token,fetcher,{method:'PATCH',headers:{'Content-Type':'application/json'},body:payload});await r.body?.cancel();
+ }else{
+ const boundary='jkai_'+uuid(),body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name:'relay.json',parents:[cfg],mimeType:'application/json'})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+payload+'\r\n--'+boundary+'--\r\n';
+ const f=await driveJson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,mimeType',token,fetcher,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
+ if(!f.id||f.name!=='relay.json'||!f.parents?.includes(cfg)||f.mimeType!=='application/json')throw Error('Relay 설정 저장 확인 실패');
+ }
+ if(await readSharedRelay(root,token,fetcher)!==key)throw Error('Relay 설정 재조회 검증 실패');
 }
 export function parseTrendXML(xml,parser=new DOMParser()){
  if(typeof xml!=='string'||xml.length>2000000||/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml))throw Error('잘못된 RSS');
@@ -162,7 +193,7 @@ export async function collectRelayTrends(region,key,fetcher=globalThis.fetch,par
  const source=trendsLinks(region).rss;
  validateRelayConfig({version:1,url:SHARED_RELAY,key});
  const res=await fetcher(SHARED_RELAY,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({action:'trends_search',region}),credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
- if(!res.ok)throw Error('Relay HTTP '+res.status+(res.status===401?' · 020 Relay 키 확인':''));
+ if(!res.ok)throw Error('Relay HTTP '+res.status+(res.status===401?' · Relay 키 확인':''));
  const d=await res.json();
  if(d.region!==region||d.source!==source||!Number.isFinite(Date.parse(d.fetchedAt)))throw Error('Relay 응답 형식 오류');
  const snapshot={schema:'jkai022.google-trends-rss.v1',generatedAt:d.fetchedAt,regions:{[region]:{source,fetchedAt:d.fetchedAt,status:'ok',items:parse(d.xml)}}};
