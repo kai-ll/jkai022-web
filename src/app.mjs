@@ -21,13 +21,14 @@ $('yt-form').onsubmit=async e=>{e.preventDefault();if(!$('yt-form').elements.con
 
 const sessions={drive:null,youtube:null}, generations={drive:0,youtube:0}, timers={drive:null,youtube:null};
 let pendingAuth=false,driveBusy=false,connectedRoot='';
+let configuredClientId='';try{configuredClientId=oauthClientId(document.querySelector('meta[name="google-oauth-client-id"]')?.content);}catch{}
 const validSession=k=>sessions[k]&&sessions[k].expires>Date.now();
 const driveStatus=t=>{$('drive-status').textContent=t;};
 function updateAuth(){
- $('auth-status').textContent='Drive: '+(validSession('drive')?'연결됨':'미연결')+' · YouTube: '+(validSession('youtube')?'연결됨':'미연결');
+ $('auth-status').textContent='Drive: '+(validSession('drive')?'연결됨':'미연결')+' · YouTube: '+(validSession('youtube')?'연결됨':'미연결')+(!configuredClientId?' · 배포 OAuth 설정 누락':'');
  $('drive-save').disabled=$('drive-load').disabled=!validSession('drive')||!connectedRoot||driveBusy;
  $('yt-submit').disabled=!validSession('youtube')||!!ytController;
- $('drive-connect').disabled=$('yt-connect').disabled=pendingAuth||driveBusy;
+ $('drive-connect').disabled=$('yt-connect').disabled=pendingAuth||driveBusy||!configuredClientId;
 }
 function disconnect(k){
  generations[k]++;clearTimeout(timers[k]);sessions[k]=null;
@@ -39,7 +40,7 @@ function connect(k){
  if(pendingAuth||driveBusy)return;
  let clientId,root;
  try{
-  clientId=oauthClientId($(k==='drive'?'drive-client':'yt-client').value);
+  clientId=oauthClientId(configuredClientId);
   if(k==='drive')root=folderId($('drive-root').value);
   if(k==='youtube'&&!$('yt-form').elements.consent.checked)throw Error('YouTube 이용약관 및 개인정보 처리 안내에 먼저 동의하세요.');
   if(!globalThis.google?.accounts?.oauth2)throw Error('Google 인증 모듈 로딩 실패 또는 아직 로딩 중입니다.');
@@ -59,8 +60,7 @@ function connect(k){
 }
 $('drive-connect').onclick=()=>connect('drive');$('yt-connect').onclick=()=>connect('youtube');
 $('drive-disconnect').onclick=()=>disconnect('drive');$('yt-disconnect').onclick=()=>disconnect('youtube');
-for(const id of ['drive-client','drive-root'])$(id).onchange=()=>disconnect('drive');
-$('yt-client').onchange=()=>disconnect('youtube');
+$('drive-root').onchange=()=>disconnect('drive');
 async function driveAction(kind){
  if(!validSession('drive')||!connectedRoot||driveBusy)return;
  const epoch=generations.drive,session=sessions.drive,root=connectedRoot;driveBusy=true;updateAuth();
