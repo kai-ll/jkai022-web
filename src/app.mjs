@@ -1,4 +1,4 @@
-import {merge,latest,discoverYouTube,discoverKoreaEntertainment,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews} from './core.mjs?v=0.6.3';
+import {merge,latest,discoverYouTube,discoverKoreaEntertainment,oauthClientId,oauthSession,googleScopes,restoreGoogleSession,rememberGoogleSession,clearGoogleSession,folderId,snapshotFolder,saveSnapshot,loadSnapshot,resolveDriveRoot,oauthErrorMessage,trendsLinks,trendRegion,readSharedRelay,checkSharedRelay,collectRelayTrends,saveTrendSnapshot,loadTrendSnapshot,loadIdeaBoard,saveIdeaReviews,loadRadar} from './core.mjs?v=0.7.0';
 const $=id=>document.getElementById(id), key='jkai022.observations.v1';let data=[];
 const status=t=>{$('status').textContent=t;};
 try{data=merge([],JSON.parse(localStorage.getItem(key)||'[]'));}catch{status('기존 데이터를 읽지 못했습니다. 원본 로컬 저장은 유지됩니다.');}
@@ -52,7 +52,7 @@ function updateAuth(){
  $('google-connect').textContent=validSession('drive')&&validSession('youtube')?'Reconnect Google':'Connect Google';
  $('google-disconnect').disabled=!pendingAuth&&!driveBusy&&!validSession('drive')&&!validSession('youtube');
  $('auth-cancel').hidden=!pendingAuth;
- updateIdeaControls();
+ updateIdeaControls();updateRadarControls();
 
 }
 function finishAuth(ticket){
@@ -66,7 +66,7 @@ function disconnect(){
  clearTimeout(timers.google);timers.google=null;
  ytEpoch++;ytController?.abort();ytController=null;clearYTGroups();$('yt-rows').replaceChildren();ytStatus('YouTube 연결 해제 · 결과 삭제');
  connectedRoot='';$('relay-status').textContent='Relay: Google Drive 연결 필요';driveStatus('Drive 연결 해제');
- clearIdea();trendSnapshot=null;trendLoadId++;$('trend-rows').replaceChildren();$('trend-empty').hidden=true;
+ clearIdea();clearRadar();trendSnapshot=null;trendLoadId++;$('trend-rows').replaceChildren();$('trend-empty').hidden=true;
  $('trend-refresh').disabled=$('trend-load').disabled=$('trend-region').disabled=false;
  trendStatus('Google Drive 연결 후 실시간 수집을 누르세요.');
  updateAuth();
@@ -80,7 +80,7 @@ async function activateGoogleSession(session,root,epoch,restored){
    sessions.drive=sessions.youtube=session;
    timers.google=setTimeout(()=>{disconnect();authNotice('Google 인증 만료 · 다시 연결하세요.');},Math.max(0,session.expires-Date.now()));
    const saved=rememberGoogleSession(tabStorage,configuredClientId,session,root);
-   void refreshIdeaBoard();
+   void refreshIdeaBoard();void refreshRadar();
    authNotice((restored?'Google 연결 복원 완료':'Google Drive 및 YouTube 읽기 전용 연결 완료')+(saved?'':' · 탭 저장소 사용 불가, 새로고침 시 재연결 필요'));driveStatus('Google Drive 연결 완료 · JKAI022/snapshots 확인됨');ytStatus('YouTube 읽기 전용 연결 완료');
    $('relay-status').textContent='Relay: 설정 및 인증 확인 중…';
    try{await checkSharedRelay(root,session.token);if(epoch===generations.drive)$('relay-status').textContent='Relay: 연결됨';}
@@ -239,5 +239,30 @@ $('idea-submit').onclick=async()=>{if(ideaBusy||!ideaBoard||ideaBoard.errors.len
  catch(e){if(epoch===generations.drive)ideaStatus('검토 저장 실패 · '+e.message);}
  finally{ideaBusy=false;if(epoch===generations.drive){if(ok){await refreshIdeaBoard({force:true});}else renderIdeaBoard();}updateIdeaControls();}
 };
-window.addEventListener('focus',()=>{void refreshIdeaBoard();});
+window.addEventListener('focus',()=>{void refreshIdeaBoard();void refreshRadar();});
+let radar=null,radarBusy=false,radarEpoch=0;
+function updateRadarControls(){$('radar-load').disabled=!validSession('drive')||!connectedRoot||driveBusy||radarBusy;}
+function clearRadar(){radarEpoch++;radar=null;radarBusy=false;$('radar-list').replaceChildren();$('radar-status').textContent='Google 연결 후 자동 조회합니다.';updateRadarControls();}
+function renderRadar(){
+ $('radar-list').replaceChildren();if(!radar)return;
+ const d=radar.report,kind=$('radar-type').value,fit=$('radar-fit').value;
+ const rows=d.items.filter(i=>(kind==='all'||i.type===kind)&&(fit==='all'||i.fit===fit));
+ $('radar-status').textContent=new Date(d.createdAt).toLocaleString()+' · '+rows.length+'/'+d.items.length+'개 · '+d.summary+(Date.now()-Date.parse(d.createdAt)>48*3600000?' · 48시간 이상 경과, 재검증 필요':'');
+ for(const i of rows){const card=document.createElement('article');card.className='idea-card';const add=(tag,value)=>{const e=document.createElement(tag);e.textContent=value;card.append(e);return e;};
+ add('h3',i.keyword+' · '+({challenge:'챌린지',meme:'밈 / 릴스',audio:'음원',keyword:'검색어'}[i.type]));
+ add('p',({candidate:'우선 검증 후보',hold:'보류',exclude:'제외'}[i.fit])+' · '+({reported:'최근 보도',historical:'과거 / 연간 결산',unverified:'검증 부족'}[i.signal])+' · 검색량·점수 미확인');
+ add('pre','검색 의도: '+i.intent+'\n기획 판단: '+i.reason+'\n추천 시리즈: '+i.series+'\n음원: '+(i.audio??'미지정')+'\n권리: '+i.rights.status+' · '+i.rights.note+'\n검증: '+i.verification);
+ for(const s of i.sources){const link=add('a',s.title+' ↗');link.href=s.url;link.target='_blank';link.rel='noopener noreferrer';add('p',(s.publishedAt??'게시일 미확인')+' · '+s.note);}
+ const search=add('a','YouTube에서 목표 검색어 확인 ↗');search.href='https://www.youtube.com/results?search_query='+encodeURIComponent(i.keyword);search.target='_blank';search.rel='noopener noreferrer';
+ $('radar-list').append(card);}
+ if(!rows.length){const p=document.createElement('p');p.textContent='해당 필터의 후보가 없습니다.';$('radar-list').append(p);}
+}
+async function refreshRadar(){
+ if(!validSession('drive')||!connectedRoot||radarBusy)return;
+ const id=++radarEpoch,epoch=generations.drive;radarBusy=true;updateRadarControls();$('radar-status').textContent='Drive Radar 조회 중…';
+ try{const v=await loadRadar(connectedRoot,sessions.drive.token);if(id!==radarEpoch||epoch!==generations.drive)return;radar=v;if(v)renderRadar();else{$('radar-list').replaceChildren();$('radar-status').textContent='저장된 Radar 조사 결과가 없습니다.';}}
+ catch(e){if(id===radarEpoch&&epoch===generations.drive){radar=null;$('radar-list').replaceChildren();$('radar-status').textContent='Radar 조회 실패 · '+e.message;}}
+ finally{if(id===radarEpoch){radarBusy=false;updateRadarControls();}}
+}
+$('radar-load').onclick=()=>void refreshRadar();$('radar-type').onchange=renderRadar;$('radar-fit').onchange=renderRadar;
 updateAuth();loadGis();void restoreConnection();

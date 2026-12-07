@@ -383,3 +383,32 @@ export async function discoverKoreaEntertainment({accessToken,fetcher=globalThis
  }
  return {groups,completed:groups.length,total:plan.length,cancelled:!!signal?.aborted};
 }
+
+export function parseRadar(raw){
+ const d=typeof raw==='string'?JSON.parse(raw):raw;
+ if(d?.schema!=='jkai022.trend-radar.v1'||d.market!=='KR'||!Number.isFinite(Date.parse(d.createdAt))||!Array.isArray(d.items)||!d.items.length||d.items.length>50)throw Error('Radar 데이터 형식 오류');
+ const createdAt=new Date(d.createdAt).toISOString(),seen=new Set();
+ const items=d.items.map(i=>{
+ const keyword=ideaText(i.keyword,300,true),key=keyword.normalize('NFKC').toLowerCase();
+ if(seen.has(key)||!['challenge','meme','audio','keyword'].includes(i.type)||!['candidate','hold','exclude'].includes(i.fit)||!['reported','historical','unverified'].includes(i.signal)||i.searchVolume!==null||i.score!==null||!['pending','blocked','reviewed'].includes(i.rights?.status))throw Error('Radar 후보 형식 오류');
+ seen.add(key);
+ const evidence=editorialEvidence({kind:'public-editorial',region:'KR',term:keyword,traffic:null,publishedAt:null,observedAt:createdAt,sources:i.sources});
+ return {keyword,type:i.type,fit:i.fit,signal:i.signal,searchVolume:null,score:null,intent:ideaText(i.intent,1200,true),reason:ideaText(i.reason,2000,true),series:ideaText(i.series,120,true),audio: i.audio===null?null:ideaText(i.audio,300,true),rights:{status:i.rights.status,note:ideaText(i.rights.note,2000,true)},verification:ideaText(i.verification,2000,true),sources:evidence.sources};
+ });
+ return {schema:d.schema,market:'KR',createdAt,summary:ideaText(d.summary,3000,true),items};
+}
+export async function loadRadar(root,token,fetcher=globalThis.fetch){
+ await snapshotFolder(root,token,fetcher);
+ const parent=await uniqueChild(folderId(root),'analytics',token,fetcher,true);
+ await requirePrivateItem(parent,token,fetcher,'analytics',folderId(root));
+ const q="'"+parent+"' in parents and trashed = false and mimeType = 'application/json' and name contains 'radar_'";
+ const files=[];let pageToken;
+ do{const l=await driveJson(driveUrl('',{q,fields:'nextPageToken,incompleteSearch,files(id,name,parents,mimeType,createdTime)',orderBy:'createdTime desc',pageSize:'100',...(pageToken?{pageToken}:{})}),token,fetcher);
+ if(l.incompleteSearch||!Array.isArray(l.files))throw Error('Radar 목록 조회 불완전');
+ files.push(...l.files.filter(x=>x.parents?.includes(parent)&&x.mimeType==='application/json'&&/^radar_[\w-]+\.json$/.test(x.name)));
+ pageToken=l.nextPageToken;if(files.length>500)throw Error('Radar 기록 500개 초과');
+ }while(pageToken);
+ if(!files.length)return null;
+ const f=files[0];await requirePrivateItem(f.id,token,fetcher,f.name,parent);
+ return {name:f.name,report:parseRadar(await driveJson(driveUrl(f.id,{alt:'media'}),token,fetcher))};
+}
